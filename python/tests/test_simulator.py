@@ -361,6 +361,41 @@ def test_pauli_channel_2_and_correlated_errors():
     assert (name, qubits) == ("correlated_error", [0, 2, 1])
     assert probabilities == pytest.approx([0.1, 0.45])
     assert circuit.to_stim().startswith("E(0.1) X0 Z2\nELSE_CORRELATED_ERROR(0.5) Y1\n")
+    # The same channel built in Python: the first letter on the first qubit.
+    built = Circuit(3).correlated_error([0, 2, 1], [(0.1, "XZI"), (0.45, "IIY")])
+    assert built.instructions()[0] == ("correlated_error", [0, 2, 1], [0.1, 0.45])
+    assert built.to_stim() == circuit.to_stim().split("M ")[0]
+    for bad in (
+        lambda: Circuit(3).correlated_error([0, 1], [(0.1, "XZI")]),  # 3 letters, 2 qubits
+        lambda: Circuit(3).correlated_error([0, 1, 2], [(0.6, "XII"), (0.6, "IXI")]),  # sum > 1
+        lambda: Circuit(3).correlated_error([0, 1], [(0.1, "XA")]),
+        lambda: Circuit(3).correlated_error([0, 1], [(0.1, "X"), (0.1, "XX")]),
+        lambda: Circuit(3).correlated_error([0, 0], [(0.1, "XX")]),
+        lambda: Circuit(3).correlated_error([], [(0.1, "X")]),
+    ):
+        with pytest.raises(ValueError):
+            bad()
+
+
+def test_correlated_error_distribution():
+    # Measured in Z: "XIX" flips qubits 0 and 2 together with probability
+    # 0.3, "IXI" flips qubit 1 with 0.2, and nothing happens otherwise; the
+    # channel acts on qubits 3, 4, 5 the same way, independently.
+    shots = 200_000
+    c = Circuit(6).correlated_error([0, 1, 2, 3, 4, 5], [(0.3, "XIX"), (0.2, "IXI")]).measure_all()
+    exact = {}
+    for a in ("000", "101", "010"):
+        for b in ("000", "101", "010"):
+            p = {"000": 0.5, "101": 0.3, "010": 0.2}
+            # Bit 0 on the right: group one is the last three characters.
+            key = b[::-1] + a[::-1]
+            exact[key] = exact.get(key, 0.0) + p[a] * p[b]
+    for backend in ("stabilizer", "near_clifford"):
+        counts = run(c, shots, backend=backend, seed=4).counts
+        assert set(counts) == set(exact), backend
+        for k, p in exact.items():
+            sigma = math.sqrt(p * (1 - p) / shots)
+            assert abs(counts[k] / shots - p) < 5 * sigma, (backend, k)
 
 
 def test_mpp_and_correlated_errors_against_stim():

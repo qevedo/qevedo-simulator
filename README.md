@@ -32,7 +32,10 @@ Pauli products directly (`MPP`) with correlated errors run too, 4.0–6.9×
 faster than Stim on a toric-code memory. Qiskit dynamic circuits whose
 feed-forward is Pauli corrections (`if_test` on one bit) run there too:
 24–238× faster than Qiskit Aer through `backend.run` on teleportation,
-constant-depth GHZ and repetition-code circuits of 49–200 qubits. Other circuits too large
+constant-depth GHZ and repetition-code circuits of 49–200 qubits. Qiskit
+Aer noise models of Pauli errors (depolarizing, Pauli and readout errors)
+run on the same backends: 30–381× faster than Aer with the same
+`NoiseModel` on noisy repetition codes and GHZ states. Other circuits too large
 for a state vector run on a matrix product state backend, exact while the
 entanglement is low and approximate, with a fidelity estimate, beyond: it is
 1.6–14× faster than the faster of Qiskit Aer's and quimb's MPS simulators on
@@ -350,6 +353,38 @@ frames off one reference shot. Not covered: conditions on several bits
 tests, 30 random Qiskit dynamic circuits (and 60 random OpenQASM 3
 programs) match the `if`s applied literally, branch by branch.
 
+### Noisy circuits from Qiskit (Aer noise models)
+
+`QevedoSimulator(noise_model=noise)` reads a Qiskit Aer `NoiseModel`:
+`pauli_error`, `depolarizing_error`, `phase_damping_error` and other errors
+that are Pauli channels become the simulator's Pauli channels, placed where
+Aer applies them, and readout errors flip the recorded bits (symmetric
+ones inside the shot, so `if_test` reads them as in Aer). Noisy Clifford
+circuits then run on the stabilizer backend and noisy Clifford+T ones on
+the near-Clifford backend. Through `backend.run` on a 4-vCPU VM, against
+Qiskit Aer 0.18.4 with the same circuit and model (`benchmarks/bench_aer_noise.py`;
+depolarizing p = 0.001 after CX, readout errors 0.001; every bit's rate
+agrees with Aer's within 5 standard errors):
+
+| Circuit | Qubits | Qevedo, 10,000 shots | Qiskit Aer | Aer / Qevedo (1,000 shots) |
+|---|---|---|---|---|
+| repetition code d = 50, 20 rounds | 99 | **0.082 s** | 27.8 s | 340× (121×) |
+| repetition code d = 25, 10 rounds, feedback resets | 49 | **0.022 s** | 8.26 s | 381× (76×) |
+| GHZ, 100 qubits | 100 | **0.0058 s** | 1.78 s | 305× (63×) |
+| GHZ, 100 qubits, asymmetric readout | 100 | **0.036 s** | 1.77 s | 50× (30×) |
+
+All 12 cases are in the [benchmarks README](benchmarks/README.md#noisy-circuits-with-an-aer-noise-model-qiskit),
+including a noisy 16-qubit Clifford+T circuit, where Aer runs a state
+vector per shot (113 s against 0.0049 s). Asymmetric readout errors are
+applied in Python after the run, the slowest part here, and are not
+allowed in circuits with `if_test`. Not covered: errors that are not
+Pauli channels (amplitude damping, thermal relaxation, so the models of
+`NoiseModel.from_backend`; reset errors, coherent rotations), errors
+inside `if_test` bodies, and correlated readout errors; Qevedo rejects
+them, naming the gate, and Aer runs them. In the tests, random dynamic
+circuits under random noise models match a density-matrix evaluation of
+Aer's documented behaviour, and agree with Aer itself.
+
 ### Low-entanglement circuits (MPS)
 
 ![MPS benchmark: Qevedo vs Qiskit Aer vs quimb](benchmarks/charts/mps.svg)
@@ -654,7 +689,10 @@ mid-circuit measurements, resets and `if_test` blocks of Pauli
 corrections (as feedback; see [dynamic circuits](#dynamic-circuits-qiskit-if_test-openqasm-if)). The estimator is exact on the state
 vector up to 24 qubits and uses Pauli propagation beyond that. Every
 standard Qiskit gate runs, and `run`, `statevector` and `expectation` also
-accept a `QuantumCircuit`. See [python/README.md](python/README.md#from-qiskit).
+accept a `QuantumCircuit`. Qiskit Aer noise models of Pauli and readout
+errors run too (`QevedoSimulator(noise_model=...)`, see
+[noisy circuits from Qiskit](#noisy-circuits-from-qiskit-aer-noise-models)).
+See [python/README.md](python/README.md#from-qiskit).
 
 ### From Rust
 
@@ -822,6 +860,9 @@ python3 -m venv .bench-venv
 # Clifford+T circuits against Qiskit Aer (extended stabilizer, MPS, state vector):
 .bench-venv/bin/python benchmarks/compare_nearclifford.py /tmp/n.qasm --shots 1000
 
+# Aer noise models through Qiskit's backend.run, against Aer:
+.bench-venv/bin/python benchmarks/bench_aer_noise.py     # -> results/aer_noise.csv
+
 # Expectation values against IBM's pauli-prop (pip install pauli-prop):
 .bench-venv/bin/python benchmarks/compare_pauliprop.py /tmp/k.qasm Z62 --atol 1e-5
 .bench-venv/bin/python benchmarks/bench_pauliprop.py     # every case -> results/pauliprop.csv
@@ -852,8 +893,9 @@ off). `QVD_PLACEMENT=pcores|pthreads|allcores|all` selects the threads.
    detector annotations; and on the near-Clifford backend's per-shot
    frames).
 7. ~~Qiskit integration~~ (done: `qevedo.simulator.qiskit` with a
-   `BackendV2`, `SamplerV2` and `EstimatorV2`); Cirq and PennyLane are
-   still to do.
+   `BackendV2`, `SamplerV2` and `EstimatorV2`, dynamic circuits with Pauli
+   feed-forward, and Aer noise models of Pauli and readout errors); Cirq
+   and PennyLane are still to do.
 
 ## License
 

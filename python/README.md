@@ -37,7 +37,8 @@ print(e.value, e.truncated_one_norm)  # 1.5, and a bound on its error (0)
 
 Clifford circuits can carry Pauli noise channels (`x_error`, `y_error`,
 `z_error`, `pauli_channel_1`, `depolarize1`, `depolarize2`,
-`pauli_channel_2`, Stim's channels), sampled independently in every shot by the stabilizer backend.
+`pauli_channel_2`, and `correlated_error` for any Pauli mixture on any
+number of qubits; Stim's channels), sampled independently in every shot by the stabilizer backend.
 `sample` returns the raw measurement records, measurement-major like Stim's
 `FlipSimulator`, and `to_stim` writes the same circuit for Stim:
 
@@ -141,8 +142,8 @@ evs = QevedoEstimator().run([(qc, ["ZZ", "XX"])]).result()[0].data.evs          
 - `QevedoSimulator` runs circuits with `run`, so it picks the method the same
   way and reports it in `result.results[i].metadata["method"]`. Options:
   `shots`, `seed_simulator`, `method` (Qevedo's or Aer's names), `precision`,
-  `max_bond_dimension`, `truncation_threshold`, `threads`, `memory`.
-  Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` work on it too.
+  `max_bond_dimension`, `truncation_threshold`, `threads`, `memory`,
+  `noise_model` (below). Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` work on it too.
 - `QevedoSampler` returns one `BitArray` per classical register. Measurements
   may be anywhere in the circuit, and resets are allowed.
 - `QevedoEstimator` evaluates every observable exactly on the state vector up
@@ -152,7 +153,28 @@ evs = QevedoEstimator().run([(qc, ["ZZ", "XX"])]).result()[0].data.evs          
 - Every standard Qiskit gate runs. Gates without a kernel of their own (`ecr`,
   `iswap`, `ryy`, ...) run as their exact matrices, and others (QFT, MCX,
   `UnitaryGate`, `PauliEvolutionGate`, ...) through their definitions.
-  Unbound parameters are rejected. Aer noise models are not read.
+  Unbound parameters are rejected.
+- Qiskit Aer noise models run when their errors are Pauli channels:
+  `QevedoSimulator(noise_model=noise)` (or `run(..., noise_model=noise)`, or
+  `QevedoSampler(options={"noise_model": noise})`). `pauli_error`,
+  `depolarizing_error`, `phase_damping_error` and Kraus errors that are Pauli
+  mixtures become Pauli channels, placed where Aer applies them (after gates
+  and resets, before measurements, local errors replacing all-qubit ones),
+  so noisy Clifford circuits run on the stabilizer backend and noisy
+  Clifford+T ones on the near-Clifford backend. Readout errors flip the
+  recorded bit: symmetric ones inside the shot (so `if_test` reads the
+  flipped bit, as in Aer), asymmetric ones on the results (not allowed with
+  `if_test`). Amplitude damping, thermal relaxation, reset errors, coherent
+  rotations and correlated readout errors are rejected, naming the gate.
+
+  ```python
+  from qiskit_aer.noise import NoiseModel, ReadoutError, depolarizing_error
+
+  noise = NoiseModel()
+  noise.add_all_qubit_quantum_error(depolarizing_error(0.001, 2), ["cx"])
+  noise.add_all_qubit_readout_error(ReadoutError([[0.99, 0.01], [0.01, 0.99]]))
+  counts = QevedoSimulator(noise_model=noise).run(qc, shots=10_000).result().get_counts()
+  ```
 - Dynamic circuits run when their feed-forward is Pauli corrections:
   `if_test` (with or without `else`) on one classical bit or one-bit register,
   whose bodies apply only Pauli gates, becomes classical feedback, so a

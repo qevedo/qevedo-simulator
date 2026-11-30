@@ -97,5 +97,18 @@
       "numpy": "2.5.3"
     },
     "notes": "dynamic.csv by benchmarks/bench_dynamic.py: the same QuantumCircuit through QevedoSimulator().run and AerSimulator().run (defaults: Qevedo auto, Aer automatic, both on all 4 vCPUs), no transpiling, best of 3, including conversion; every result checked against the circuit's invariant (check column). qevedo-simulator 0.1.18 (the build released as 0.1.18)."
+  },
+  "aer_noise_machine": {
+    "date": "2026-11-30",
+    "cpu": "Intel Xeon @ 2.10 GHz cloud virtual machine, 4 vCPUs (AVX2, FMA, AVX-512)",
+    "memory": "15 GB",
+    "os": "Linux 6.18",
+    "rustc": "1.100.1",
+    "python_packages": {
+      "qiskit": "2.6.0",
+      "qiskit-aer": "0.18.4",
+      "numpy": "2.5.3"
+    },
+    "notes": "aer_noise.csv by benchmarks/bench_aer_noise.py: the same QuantumCircuit and the same qiskit_aer NoiseModel through QevedoSimulator(noise_model=...).run and AerSimulator(noise_model=...).run (defaults: Qevedo auto, Aer automatic, both on all 4 vCPUs), no transpiling, best of 3, including conversion of the circuit and the noise model; check column: every classical bit's rate of 1s agrees with Aer's within 5 standard errors (max_z). qevedo-simulator 0.1.19 (the build released as 0.1.19)."
   }
 }

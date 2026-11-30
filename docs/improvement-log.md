@@ -7,6 +7,99 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-11-30 — Qiskit Aer noise models on the stabilizer and near-Clifford backends (0.1.19)
+
+**What.**
+- `qevedo.simulator.qiskit` (`_Noise`, `_pauli_products`,
+  `_chi_diagonal`, `_flip_readout`): a `noise_model` option on
+  `QevedoSimulator` (constructor, `set_options`, `run`), in
+  `QevedoSampler`'s options and as an argument of `from_qiskit`. A Qiskit
+  Aer `NoiseModel` is read duck-typed (no Aer import) from the attributes
+  Aer keeps its errors in. Each error goes where Aer applies it: after
+  its gate, reset or delay, before its measurement, a qubit's local error
+  instead of the all-qubit one; not inside gate definitions. Errors given
+  as Pauli circuits (`pauli_error`, `depolarizing_error`) are read
+  directly (Qiskit labels reversed to qubit order, phases dropped, equal
+  products merged); other errors through the chi matrix of their Kraus
+  operators, accepted when it is diagonal (`phase_damping_error`, Kraus
+  forms of Pauli mixtures), rejected otherwise with the gate and qubits
+  named. One-qubit mixtures become `pauli_channel_1`, two-qubit
+  `pauli_channel_2` (both inlined in the stabilizer sampler), larger ones
+  `correlated_error`. A symmetric readout error measures through a
+  scratch qubit (CX, X error on the copy, measure, reset), so an
+  `if_test` reads the flipped bit as in Aer; an asymmetric one is applied
+  to the results after the run, and rejected in circuits with `if_test`.
+  Errors on gates inside `if_test` bodies, correlated readout errors and
+  custom noise passes are rejected.
+- `python/src/lib.rs`: `Circuit.correlated_error(qubits, [(p, "XZ"), ...])`,
+  the Python side of the existing `Noise::Correlated`.
+- `python/pyproject.toml`: `qiskit-aer` in the `test` extra.
+- Tests: `test_noise_model_on_dynamic_clifford_circuits_matches_its_meaning`
+  (24 random dynamic Clifford circuits, every `if_test` form, under random
+  models of depolarizing, random Pauli, phase-damping, measurement and
+  symmetric readout errors with local overrides, within total variation
+  0.02 of an exact density-matrix evaluation of Aer's rules),
+  `..._with_asymmetric_readout_and_t_gates` (16 random Clifford+T
+  circuits on the near-Clifford backend, backend, sampler and memory),
+  `..._against_aer`, `..._instructions` (where each channel lands, letter
+  order, the scratch copy, a Kraus error read through chi),
+  `..._rejections`, a 59-qubit noisy repetition code against its
+  closed-form rates; `correlated_error` against its exact distribution on
+  both noisy backends.
+- `benchmarks/bench_aer_noise.py`, `results/aer_noise.csv`; README,
+  python/README, DESIGN.md (section 7), benchmarks README.
+
+**Why.** Next item 1. A Qiskit user's way to add noise is an Aer
+`NoiseModel`; before this change `QevedoSimulator` had no noise option at
+all, so every noisy Qiskit study (QEC memories, noisy benchmarks,
+mitigation experiments on Clifford circuits) had to stay on Aer, which
+simulates each noisy shot again. The simulator already samples Pauli
+noise exactly at Stim's speed on the stabilizer backend and on the
+near-Clifford backend; the missing piece was the exact translation of
+Aer's semantics, which can be verified end to end today (against a
+density-matrix reference and Aer itself). The other Next items speed up
+paths that already work.
+
+**Measured.**
+- Speed (`bench_aer_noise.py`, 4-vCPU VM, `backend.run`, the same circuit
+  and `NoiseModel`, defaults, best of 3, conversion included; every
+  classical bit's rate within 5σ of Aer's, max |z| 1.15-3.45):
+
+  | Circuit | Qubits | Shots | Qevedo | Aer 0.18.4 | Aer / Qevedo |
+  |---|---|---|---|---|---|
+  | repetition d=25, 10 rounds | 49 | 1,000 / 10,000 | 0.0065 / 0.0150 s | 0.557 / 5.09 s | 86× / 339× |
+  | repetition d=50, 20 rounds | 99 | 1,000 / 10,000 | 0.0227 / 0.0818 s | 2.75 / 27.8 s | 121× / 340× |
+  | repetition d=25, 10 rounds, feedback | 49 | 1,000 / 10,000 | 0.0114 / 0.0217 s | 0.862 / 8.26 s | 76× / 381× |
+  | ghz 100 | 100 | 1,000 / 10,000 | 0.0032 / 0.0058 s | 0.205 / 1.78 s | 63× / 305× |
+  | ghz 100, asymmetric readout | 100 | 1,000 / 10,000 | 0.0059 / 0.0355 s | 0.179 / 1.77 s | 30× / 50× |
+  | clifford+T 16 qubits, 8 T | 16 | 1,000 / 10,000 | 0.0028 / 0.0049 s | 11.4 / 113 s | 4,031× / 23,303× |
+
+  The Clifford+T ratio compares unlike methods (Aer: a 16-qubit state
+  vector per noisy shot). Asymmetric readout is the slow path: per-shot
+  bits in NumPy after the run.
+- Correctness: as listed under the tests; six mutations (measurement
+  error after the measurement, local errors ignored, labels not
+  reversed, readout probabilities swapped, the readout flip on the qubit
+  instead of the copy, chi labels not reversed) each fail at least one.
+  Full suites: Rust (fmt, clippy with rustc 1.100.1, tests) and Python
+  (162 tests) pass.
+- No regression: `src/` and `examples/` are unchanged, so no backend can
+  have moved; `from_qiskit` without a model, old against new module in one
+  process, 40 interleaved rounds: median 1.011 on QV 28 (3477
+  operations), 1.023 on GHZ 500.
+
+**Learned.** The all-qubit error is one Python object; converting it once
+per qubit pair made the first version 4× faster than Aer instead of 63×
+on GHZ 100 (cProfile found it at once). An exact reference for noisy
+dynamic circuits stays small as a dictionary from classical bits to
+unnormalised density matrices. Asymmetric readout cannot be a Pauli
+channel (Pauli channels are unital), hence the split between in-shot
+symmetric flips and after-the-run asymmetric ones.
+
+**Next.** Thermal relaxation exactly, after Garner et al.
+(arXiv:2512.09189), so `NoiseModel.from_backend` models run; asymmetric
+readout flips in the Rust sampler; XOR conditions in `if_test`.
+
 ## 2026-11-28 — Qiskit `if_test` and OpenQASM `if` as classical feedback (0.1.18)
 
 **What.**

@@ -40,14 +40,36 @@ stabilizer backend::
         qc.x(1)
 
 Other control flow (loops, ``switch``, conditions on several bits, bodies
-with other gates) and unbound parameters are rejected. Qiskit Aer's noise
-models are not read: noisy Clifford circuits can be built with the
-simulator's own ``Circuit`` (``depolarize1``, ...).
+with other gates) and unbound parameters are rejected.
+
+Qiskit Aer's noise models run when their errors are Pauli channels, the
+noise of most error-correction studies: pass ``noise_model=`` to
+``QevedoSimulator`` (or its ``run``) or in ``QevedoSampler``'s options::
+
+    from qiskit_aer.noise import NoiseModel, depolarizing_error, ReadoutError
+
+    noise = NoiseModel()
+    noise.add_all_qubit_quantum_error(depolarizing_error(0.001, 2), ["cx"])
+    noise.add_all_qubit_readout_error(ReadoutError([[0.99, 0.01], [0.01, 0.99]]))
+    counts = QevedoSimulator(noise_model=noise).run(qc, shots=10_000).result().get_counts()
+
+Each error is applied where Aer applies it: after its gate or reset, before
+its measurement, a qubit's own (local) error instead of the all-qubit one.
+Errors given as Pauli circuits (``pauli_error``, ``depolarizing_error``)
+and Kraus errors that are Pauli channels (``phase_damping_error``) become
+the simulator's Pauli channels, so a noisy Clifford circuit runs on the
+stabilizer backend and a noisy Clifford+T one on the near-Clifford backend.
+Readout errors flip the recorded bit: a symmetric one in the shot itself
+(through a scratch qubit, so ``if_test`` reads the flipped bit as in Aer),
+an asymmetric one on the results. Other errors (amplitude damping, thermal
+relaxation, resets, coherent rotations, correlated readout) are not Pauli
+channels and are rejected, naming the gate.
 """
 
 from __future__ import annotations
 
 import cmath
+import itertools
 import uuid
 from collections.abc import Iterable
 
@@ -67,7 +89,7 @@ from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.primitives.containers.sampler_pub import SamplerPub
 from qiskit.primitives.primitive_job import PrimitiveJob
 from qiskit.providers import BackendV2, JobStatus, JobV1, Options
-from qiskit.quantum_info import SparsePauliOp, Statevector
+from qiskit.quantum_info import Kraus, Pauli, SparsePauliOp, Statevector
 from qiskit.result import Result
 from qiskit.result.models import ExperimentResult, ExperimentResultData
 from qiskit.transpiler import Target
@@ -110,7 +132,7 @@ def _method(name: str) -> str:
     return method
 
 
-def from_qiskit(circuit: QuantumCircuit) -> tuple[Circuit, float]:
+def from_qiskit(circuit: QuantumCircuit, noise_model=None) -> tuple[Circuit, float]:
     """A Qiskit circuit as a ``qevedo.simulator.Circuit``, and its global phase.
 
     Qubit ``q`` and classical bit ``c`` keep their indices in the Qiskit
@@ -118,24 +140,59 @@ def from_qiskit(circuit: QuantumCircuit) -> tuple[Circuit, float]:
     The phase is Qiskit's ``global_phase`` plus those of the definitions
     that were expanded; these circuits carry none, and only state vectors
     need it.
+
+    With a Qiskit Aer ``noise_model``, its errors become Pauli channels in
+    the circuit (see the module's description). A symmetric readout error
+    measures through one scratch qubit after the circuit's own, so the
+    result may have one qubit more. Asymmetric readout errors are not a
+    Pauli channel on the shot: ``QevedoSimulator`` and ``QevedoSampler``
+    apply them to their results, and this function rejects them.
     """
-    return _convert(circuit, propagation=False)
+    out, phase, readout = _convert_noisy(circuit, noise_model)
+    if readout:
+        raise ValueError(
+            "asymmetric readout errors are applied to the results by QevedoSimulator and "
+            "QevedoSampler; a Circuit holds only symmetric ones"
+        )
+    return out, phase
 
 
 def _convert(circuit: QuantumCircuit, propagation: bool) -> tuple[Circuit, float]:
     """``from_qiskit``; with ``propagation``, only gates Pauli propagation takes
     (no matrices on two or more qubits)."""
-    if circuit.parameters:
-        names = ", ".join(sorted(p.name for p in circuit.parameters))
-        raise ValueError(f"the circuit has unbound parameters ({names}); bind them first")
-    out = Circuit(circuit.num_qubits, circuit.num_clbits)
-    qubits = [circuit.find_bit(q).index for q in circuit.qubits]
-    clbits = [circuit.find_bit(c).index for c in circuit.clbits]
-    phase = _append(out, circuit, qubits, clbits, propagation)
+    out, phase, _ = _convert_noisy(circuit, None, propagation)
     return out, phase
 
 
-def _append(out: Circuit, circuit: QuantumCircuit, qubits: list[int], clbits: list[int], propagation: bool) -> float:
+def _convert_noisy(circuit: QuantumCircuit, noise_model, propagation: bool = False):
+    """The circuit, its phase, and the asymmetric readout errors left to
+    apply to the results: ``{clbit: (P(read 1 | 0), P(read 0 | 1))}``."""
+    if circuit.parameters:
+        names = ", ".join(sorted(p.name for p in circuit.parameters))
+        raise ValueError(f"the circuit has unbound parameters ({names}); bind them first")
+    noise = None if noise_model is None else _Noise(noise_model, circuit)
+    extra = 1 if noise is not None and noise.needs_scratch(circuit) else 0
+    out = Circuit(circuit.num_qubits + extra, circuit.num_clbits)
+    if noise is not None:
+        noise.scratch = circuit.num_qubits if extra else None
+    qubits = [circuit.find_bit(q).index for q in circuit.qubits]
+    clbits = [circuit.find_bit(c).index for c in circuit.clbits]
+    phase = _append(out, circuit, qubits, clbits, propagation, noise)
+    return out, phase, noise.on_results if noise is not None else {}
+
+
+def _append(
+    out: Circuit,
+    circuit: QuantumCircuit,
+    qubits: list[int],
+    clbits: list[int],
+    propagation: bool,
+    noise: _Noise | None = None,
+) -> float:
+    """Append ``circuit`` on ``qubits`` and ``clbits`` to ``out``; returns
+    the global phase. ``noise`` adds an Aer noise model's errors to this
+    level's instructions (not inside the definitions of gates, which Aer
+    treats as one instruction)."""
     phase = float(circuit.global_phase)
     qindex = {q: qubits[i] for i, q in enumerate(circuit.qubits)}
     cindex = {c: clbits[i] for i, c in enumerate(circuit.clbits)}
@@ -144,18 +201,32 @@ def _append(out: Circuit, circuit: QuantumCircuit, qubits: list[int], clbits: li
         qs = [qindex[q] for q in instruction.qubits]
         cs = [cindex[c] for c in instruction.clbits]
         name = op.name
-        if name in ("barrier", "delay"):
+        if name == "barrier":
+            continue
+        if name == "delay":
+            if noise is not None:
+                noise.apply(out, name, qs)
             continue
         if name == "measure":
-            out.measure(qs[0], cs[0])
-        elif name == "reset":
+            if noise is not None:
+                # Aer applies a measurement's quantum error before it.
+                noise.apply(out, name, qs)
+                noise.measure(out, qs[0], cs[0])
+            else:
+                out.measure(qs[0], cs[0])
+            continue
+        if name == "reset":
             out.reset(qs[0])
         elif name == "global_phase":
             phase += float(op.params[0])
         elif name == "box":
-            phase += _append(out, op.blocks[0], qs, cs, propagation)
+            phase += _append(out, op.blocks[0], qs, cs, propagation, noise)
+            continue
         elif name == "if_else" and not propagation:
+            if noise is not None:
+                noise.check_body(op, qs)
             _append_if(out, op, qs, cindex)
+            continue
         elif isinstance(op, ControlFlowOp):
             raise ValueError(f"control flow (`{name}`) is not supported by the Qevedo simulator")
         elif name in _NATIVE and not (propagation and name in _NOT_PROPAGATED):
@@ -166,7 +237,236 @@ def _append(out: Circuit, circuit: QuantumCircuit, qubits: list[int], clbits: li
             phase += _append(out, op.definition, qs, cs, propagation)
         else:
             raise ValueError(f"the Qevedo simulator cannot run `{name}`: no matrix and no definition")
+        if noise is not None:
+            # Gates, resets and the rest: Aer applies the error after them.
+            noise.apply(out, name, qs)
     return phase
+
+
+# Pauli letters by (x, z) bits as in `_PAULI_NAMES`, and Stim's code of each
+# letter (I, X, Y, Z = 0..3), the order of `pauli_channel_2`.
+_STIM_CODE = {"I": 0, "X": 1, "Y": 2, "Z": 3}
+
+
+class _Noise:
+    """A Qiskit Aer ``NoiseModel`` as the simulator's Pauli channels.
+
+    The model is read through the attributes Aer keeps its errors in
+    (``_default_quantum_errors``, ``_local_quantum_errors``,
+    ``_default_readout_error``, ``_local_readout_errors``), so Aer is not
+    imported here. Each error is converted the first time a circuit uses
+    it, so a model may hold errors that are not Pauli channels as long as
+    the circuit does not reach them.
+
+    An error becomes a list of Pauli products and their probabilities,
+    each product a string with one letter per qubit of the gate, the first
+    on the gate's first qubit; identity products are dropped (they are no
+    error) and equal ones merged. A mixture of Paulis is exactly what the
+    stabilizer frames sample: at most one product per application, with
+    those unconditional probabilities.
+    """
+
+    def __init__(self, model, circuit: QuantumCircuit):
+        if getattr(model, "_custom_noise_passes", None):
+            raise ValueError(
+                "the noise model has custom noise passes (e.g. relaxation during delays), which "
+                "are not Pauli channels; the Qevedo simulator runs Pauli errors"
+            )
+        self._default = dict(getattr(model, "_default_quantum_errors", {}))
+        self._local = {name: dict(errors) for name, errors in getattr(model, "_local_quantum_errors", {}).items()}
+        self._default_readout = getattr(model, "_default_readout_error", None)
+        self._local_readout = dict(getattr(model, "_local_readout_errors", {}))
+        self._channels: dict = {}
+        # By `id` of the error, which the model's dictionaries keep alive.
+        self._products: dict = {}
+        self._readouts: dict = {}
+        self._feedback = _has_feedback(circuit)
+        self.scratch: int | None = None
+        # Asymmetric readout errors of each classical bit's latest
+        # measurement, applied to the results after the run.
+        self.on_results: dict[int, tuple[float, float]] = {}
+
+    def _error(self, name: str, qubits: list[int]):
+        local = self._local.get(name)
+        if local is not None:
+            error = local.get(tuple(qubits))
+            if error is not None:
+                return error
+        return self._default.get(name)
+
+    def channel(self, name: str, qubits: list[int]) -> list[tuple[str, float]]:
+        """The Pauli products (and probabilities) of the error of ``name`` on
+        ``qubits``, empty for none."""
+        key = (name, tuple(qubits))
+        if key not in self._channels:
+            error = self._error(name, qubits)
+            if error is None:
+                self._channels[key] = []
+            else:
+                # An all-qubit error is one object for every qubit: read it once.
+                if id(error) not in self._products:
+                    self._products[id(error)] = _pauli_products(error, name, qubits)
+                self._channels[key] = self._products[id(error)]
+        return self._channels[key]
+
+    def apply(self, out: Circuit, name: str, qubits: list[int]) -> None:
+        products = self.channel(name, qubits)
+        if not products:
+            return
+        if len(qubits) == 1:
+            p = dict((letters, prob) for letters, prob in products)
+            out.pauli_channel_1(qubits[0], p.get("X", 0.0), p.get("Y", 0.0), p.get("Z", 0.0))
+        elif len(qubits) == 2:
+            probabilities = [0.0] * 15
+            for letters, prob in products:
+                probabilities[4 * _STIM_CODE[letters[0]] + _STIM_CODE[letters[1]] - 1] += prob
+            out.pauli_channel_2(qubits[0], qubits[1], probabilities)
+        else:
+            out.correlated_error(qubits, [(prob, letters) for letters, prob in products])
+
+    def readout(self, qubit: int) -> tuple[float, float] | None:
+        """``(P(read 1 | 0), P(read 0 | 1))`` of a measurement of ``qubit``,
+        or None for none."""
+        if qubit not in self._readouts:
+            error = self._local_readout.get((qubit,), self._default_readout)
+            flips = None
+            if error is not None:
+                if error.number_of_qubits != 1:
+                    raise ValueError("correlated readout errors on several qubits are not supported")
+                matrix = np.asarray(error.probabilities, dtype=float)
+                flips = (float(matrix[0][1]), float(matrix[1][0]))
+                if flips == (0.0, 0.0):
+                    flips = None
+            self._readouts[qubit] = flips
+        return self._readouts[qubit]
+
+    def needs_scratch(self, circuit: QuantumCircuit) -> bool:
+        """Whether some measurement of ``circuit`` has a symmetric readout
+        error, which is measured through a scratch qubit."""
+        return any(
+            (flips := self.readout(q)) is not None and _symmetric(flips) for q in _measured_qubits(circuit)
+        )
+
+    def measure(self, out: Circuit, qubit: int, clbit: int) -> None:
+        """A measurement with its readout error.
+
+        A symmetric one is a Pauli channel on a copy: CX the qubit onto
+        the scratch qubit (in |0>), X-flip the copy, measure the copy into
+        the bit and reset it. The copy's measurement collapses the qubit as
+        its own would (the CX correlates them in Z), and an X on the copy
+        flips the record but not the qubit, as a readout error does. As
+        Stim's reader does for ``M(p)`` (``stim.rs``, ``measure_z``).
+
+        An asymmetric one flips 0 and 1 with different probabilities, which
+        no Pauli channel does (Pauli channels are unital); it is applied to
+        the bit after the run, which is exact when nothing reads the bit
+        during the run, i.e. without ``if_test``.
+        """
+        flips = self.readout(qubit)
+        self.on_results.pop(clbit, None)
+        if flips is None:
+            out.measure(qubit, clbit)
+        elif _symmetric(flips):
+            s = self.scratch
+            out.cx(qubit, s)
+            out.x_error(s, flips[0])
+            out.measure(s, clbit)
+            out.reset(s)
+        elif self._feedback:
+            raise ValueError(
+                f"an asymmetric readout error on qubit {qubit} in a circuit with `if_test`: the "
+                "Qevedo simulator applies asymmetric readout errors to the results, so `if_test` "
+                "could not read them"
+            )
+        else:
+            out.measure(qubit, clbit)
+            self.on_results[clbit] = flips
+
+    def check_body(self, op, qubits: list[int]) -> None:
+        """Errors on the gates of an ``if_test`` body would be conditional
+        errors, which the feedback rewrite cannot express."""
+        for block in op.blocks:
+            index = {q: qubits[i] for i, q in enumerate(block.qubits)}
+            for instruction in block.data:
+                qs = [index[q] for q in instruction.qubits]
+                if instruction.operation.name != "barrier" and self.channel(instruction.operation.name, qs):
+                    raise ValueError(
+                        f"the noise model has an error on `{instruction.operation.name}` inside "
+                        "`if_test`; the Qevedo simulator runs `if_test` bodies as feedback, "
+                        "without errors"
+                    )
+
+
+def _symmetric(flips: tuple[float, float]) -> bool:
+    return abs(flips[0] - flips[1]) <= 1e-12
+
+
+def _has_feedback(circuit: QuantumCircuit) -> bool:
+    return any(
+        i.operation.name == "if_else"
+        or (i.operation.name == "box" and _has_feedback(i.operation.blocks[0]))
+        for i in circuit.data
+    )
+
+
+def _measured_qubits(circuit: QuantumCircuit) -> set[int]:
+    out = set()
+    for instruction in circuit.data:
+        op = instruction.operation
+        if op.name == "measure":
+            out.add(circuit.find_bit(instruction.qubits[0]).index)
+        elif op.name == "box":
+            inner = _measured_qubits(op.blocks[0])
+            out |= {circuit.find_bit(instruction.qubits[q]).index for q in inner}
+    return out
+
+
+def _pauli_products(error, name: str, qubits: list[int]) -> list[tuple[str, float]]:
+    """An Aer ``QuantumError`` as Pauli products and probabilities (letter
+    ``i`` on the error's qubit ``i``), or ValueError if it is not a Pauli
+    channel.
+
+    Aer writes ``pauli_error`` and ``depolarizing_error`` as a mixture of
+    Pauli circuits, read directly. Anything else (Kraus operators, unitary
+    or reset circuits) is checked through its channel: with Kraus
+    operators ``K_j`` and the normalised Paulis ``P / sqrt(d)``, the
+    process (chi) matrix is ``chi[P, Q] = sum_j tr(P K_j) conj(tr(Q K_j)) / d^2``;
+    the channel is the Pauli mixture ``rho -> sum_P chi[P, P] P rho P``
+    exactly when ``chi`` is diagonal. ``phase_damping_error`` is (a Z flip);
+    amplitude damping, resets and small rotations are not.
+    """
+    if error.num_qubits != len(qubits):
+        raise ValueError(f"a {error.num_qubits}-qubit error on `{name}`, which acts on {len(qubits)} qubits")
+    weights: dict[str, float] = {}
+    try:
+        for circuit, p in zip(error.circuits, error.probabilities):
+            label = Pauli(circuit).to_label().lstrip("-i")
+            # Qiskit's labels put qubit 0 last.
+            weights[label[::-1]] = weights.get(label[::-1], 0.0) + float(p)
+    except Exception:  # not Pauli circuits: look at the channel itself
+        weights = _chi_diagonal(error, name, qubits)
+    return [(letters, p) for letters, p in sorted(weights.items()) if set(letters) != {"I"} and p > 0]
+
+
+def _chi_diagonal(error, name: str, qubits: list[int]) -> dict[str, float]:
+    k = error.num_qubits
+    if k > 3:
+        raise ValueError(f"the error on `{name}` {tuple(qubits)} is not given as Pauli circuits")
+    kraus = [np.asarray(m) for m in Kraus(error.to_quantumchannel()).data]
+    labels = ["".join(t) for t in itertools.product("IXYZ", repeat=k)]
+    d = 2**k
+    # Qiskit's label puts qubit 0 last, so read each label reversed.
+    paulis = [Pauli(label[::-1]).to_matrix() for label in labels]
+    v = np.array([[np.trace(p @ m) / d for p in paulis] for m in kraus])
+    chi = v.T @ v.conj()
+    off = chi - np.diag(np.diag(chi))
+    if np.max(np.abs(off), initial=0.0) > 1e-9 or np.max(np.abs(np.diag(chi).imag)) > 1e-9:
+        raise ValueError(
+            f"the error on `{name}` {tuple(qubits)} is not a Pauli channel (e.g. amplitude damping, "
+            "thermal relaxation, a reset or a coherent rotation); the Qevedo simulator runs Pauli "
+            "errors (pauli_error, depolarizing_error, phase_damping_error)"
+        )
+    return {label: float(p) for label, p in zip(labels, np.diag(chi).real) if p > 1e-15}
 
 
 def _append_if(out: Circuit, op, qubits: list[int], cindex: dict) -> None:
@@ -315,6 +615,30 @@ def _shots(counts: dict[str, int], num_clbits: int, rng: np.random.Generator) ->
     return shots[rng.permutation(len(shots))]
 
 
+def _flip_readout(shots: np.ndarray, readout: dict[int, tuple[float, float]], rng: np.random.Generator) -> None:
+    """Apply asymmetric readout errors to ``(shots, num_clbits)`` results in
+    place: bit ``c`` reading 0 turns to 1 with probability ``readout[c][0]``,
+    reading 1 turns to 0 with ``readout[c][1]``, independently per shot (as
+    Aer applies them at the measurement; nothing read the bit since)."""
+    for clbit, (p01, p10) in sorted(readout.items()):
+        column = shots[:, clbit]
+        column ^= rng.random(len(column)) < np.where(column, p10, p01)
+
+
+def _counts(shots: np.ndarray) -> dict[str, int]:
+    """``(shots, num_clbits)`` results as counts keyed by bitstrings
+    (classical bit 0 on the right)."""
+    if shots.shape[1] == 0:
+        return {"": len(shots)} if len(shots) else {}
+    packed = np.packbits(shots, axis=1, bitorder="little")
+    rows, number = np.unique(packed, axis=0, return_counts=True)
+    width = shots.shape[1]
+    return {
+        format(int.from_bytes(row.tobytes(), "little"), f"0{width}b"): int(n)
+        for row, n in zip(rows, number)
+    }
+
+
 class QevedoJob(JobV1):
     """A finished run: :class:`QevedoSimulator` simulates when ``run`` is called."""
 
@@ -333,16 +657,18 @@ class QevedoJob(JobV1):
 
 
 class QevedoSimulator(BackendV2):
-    """The Qevedo simulator as a Qiskit backend: an ideal simulator of any standard gate on
-    up to ``num_qubits`` qubits, without coupling constraints.
+    """The Qevedo simulator as a Qiskit backend: a simulator of any standard gate on
+    up to ``num_qubits`` qubits, without coupling constraints, ideal or with
+    the Pauli errors of a Qiskit Aer noise model.
 
     Options (``backend.set_options(...)`` or ``run(..., **options)``):
     ``shots``, ``seed_simulator``, ``method`` (``"auto"``,
     ``"statevector"``, ``"stabilizer"``, ``"mps"``, ``"near_clifford"``, or
     Aer's names), ``precision`` (``"single"`` or ``"double"``, for the
     state vector), ``max_bond_dimension`` and ``truncation_threshold`` (MPS),
-    ``threads`` and ``memory`` (per-shot results in ``get_memory()``).
-    How many qubits fit depends on the method: about 32 for the state
+    ``threads``, ``memory`` (per-shot results in ``get_memory()``) and
+    ``noise_model`` (a Qiskit Aer ``NoiseModel`` of Pauli errors and readout
+    errors, as described in the module's documentation). How many qubits fit depends on the method: about 32 for the state
     vector, far more for Clifford and low-entanglement circuits.
     """
 
@@ -372,6 +698,7 @@ class QevedoSimulator(BackendV2):
             truncation_threshold=1e-16,
             threads=None,
             memory=False,
+            noise_model=None,
         )
 
     @property
@@ -402,7 +729,7 @@ class QevedoSimulator(BackendV2):
         return QevedoJob(self, job_id, result)
 
     def _run_one(self, circuit: QuantumCircuit, opts: dict, method: str, rng) -> ExperimentResult:
-        converted, _ = from_qiskit(circuit)
+        converted, _, readout = _convert_noisy(circuit, opts["noise_model"])
         seed = _seed(rng)
         shots = int(opts["shots"])
         out = _run(
@@ -415,11 +742,17 @@ class QevedoSimulator(BackendV2):
             truncation_threshold=opts["truncation_threshold"],
             threads=opts["threads"],
         )
+        raw = out.counts
+        bits = None
+        if readout or opts["memory"]:
+            bits = _shots(raw, circuit.num_clbits, rng)
+        if readout:
+            _flip_readout(bits, readout, rng)
+            raw = _counts(bits)
         # No classical bits: no counts, as Qiskit's BasicSimulator.
-        counts = {hex(int(k, 2)): v for k, v in out.counts.items() if k}
+        counts = {hex(int(k, 2)): v for k, v in raw.items() if k}
         data = {"counts": counts}
         if opts["memory"]:
-            bits = _shots(out.counts, circuit.num_clbits, rng)
             weights = 1 << np.arange(circuit.num_clbits, dtype=object)
             data["memory"] = [hex(int(row.astype(object) @ weights)) if len(row) else "0x0" for row in bits]
         header = {
@@ -457,13 +790,15 @@ class QevedoSampler(BaseSamplerV2):
     with Qiskit's reference sampler; unlike it, measurements may be anywhere
     in the circuit, and resets are allowed. ``options`` go to
     ``qevedo.simulator.run`` (``method``, ``precision``,
-    ``max_bond_dimension``, ``truncation_threshold``, ``threads``).
+    ``max_bond_dimension``, ``truncation_threshold``, ``threads``), except
+    ``noise_model``, a Qiskit Aer ``NoiseModel`` (as for ``QevedoSimulator``).
     """
 
     def __init__(self, *, default_shots: int = 1024, seed=None, options: dict | None = None):
         self._default_shots = default_shots
         self._seed = seed
         self._options = dict(options or {})
+        self._noise_model = self._options.pop("noise_model", None)
         if "method" in self._options:
             self._options["backend"] = _method(self._options.pop("method"))
 
@@ -494,10 +829,11 @@ class QevedoSampler(BaseSamplerV2):
         arrays = {name: np.zeros(pub.shape + (pub.shots, (len(bits) + 7) // 8), dtype=np.uint8) for name, bits in registers}
         methods = set()
         for index in np.ndindex(*pub.shape):
-            converted, _ = from_qiskit(bound[index])
+            converted, _, readout = _convert_noisy(bound[index], self._noise_model)
             out = _run(converted, pub.shots, seed=_seed(rng), **self._options)
             methods.add(out.backend)
             shots = _shots(out.counts, circuit.num_clbits, rng)
+            _flip_readout(shots, readout, rng)
             for name, bits in registers:
                 arrays[name][index] = BitArray.from_bool_array(shots[:, bits], order="little").array
         data = {name: BitArray(arrays[name], len(bits)) for name, bits in registers}

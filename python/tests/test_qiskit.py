@@ -1,5 +1,6 @@
 """The Qiskit backend and primitives (qevedo.simulator.qiskit)."""
 
+import itertools
 import math
 
 import numpy as np
@@ -23,7 +24,7 @@ from qiskit.primitives import (  # noqa: E402
     BackendSamplerV2,
     StatevectorEstimator,
 )
-from qiskit.quantum_info import SparsePauliOp, Statevector, random_unitary  # noqa: E402
+from qiskit.quantum_info import Kraus, SparsePauliOp, Statevector, random_unitary  # noqa: E402
 
 from qevedo.simulator import expectation, run, statevector  # noqa: E402
 from qevedo.simulator.qiskit import QevedoSimulator, QevedoEstimator, QevedoSampler, from_qiskit  # noqa: E402
@@ -309,6 +310,33 @@ def test_core_functions_accept_qiskit_circuits():
     assert set(run(measured, shots=200, seed=1).counts) == {"000", "111"}
 
 
+def evaluate_condition(qc, condition, bits):
+    """An ``if_test`` condition on the classical bits ``bits`` (a tuple of
+    bools, bit 0 first)."""
+
+    def bit_value(target):
+        if isinstance(target, Clbit):
+            return int(bits[qc.find_bit(target).index])
+        return sum(int(bits[qc.find_bit(c).index]) << i for i, c in enumerate(target))
+
+    def ev(e):
+        if isinstance(e, expr.Var):
+            return bit_value(e.var)
+        if isinstance(e, expr.Value):
+            return int(e.value)
+        if isinstance(e, expr.Cast):
+            return ev(e.operand)
+        if isinstance(e, expr.Unary):
+            return int(not ev(e.operand))
+        assert isinstance(e, expr.Binary)
+        equal = ev(e.left) == ev(e.right)
+        return int(equal if e.op == expr.Binary.Op.EQUAL else not equal)
+
+    if isinstance(condition, tuple):
+        return bit_value(condition[0]) == int(condition[1])
+    return bool(ev(condition))
+
+
 def literal_distribution(qc):
     """The exact distribution of a dynamic circuit's classical bits,
     branching on every measurement and evaluating each ``if_test`` as
@@ -316,27 +344,7 @@ def literal_distribution(qc):
     out = {}
 
     def evaluate(condition, bits):
-        def bit_value(target):
-            if isinstance(target, Clbit):
-                return int(bits[qc.find_bit(target).index])
-            return sum(int(bits[qc.find_bit(c).index]) << i for i, c in enumerate(target))
-
-        def ev(e):
-            if isinstance(e, expr.Var):
-                return bit_value(e.var)
-            if isinstance(e, expr.Value):
-                return int(e.value)
-            if isinstance(e, expr.Cast):
-                return ev(e.operand)
-            if isinstance(e, expr.Unary):
-                return int(not ev(e.operand))
-            assert isinstance(e, expr.Binary)
-            equal = ev(e.left) == ev(e.right)
-            return int(equal if e.op == expr.Binary.Op.EQUAL else not equal)
-
-        if isinstance(condition, tuple):
-            return bit_value(condition[0]) == int(condition[1])
-        return bool(ev(condition))
+        return evaluate_condition(qc, condition, bits)
 
     def walk(data, state, bits, weight):
         for i, instruction in enumerate(data):
@@ -489,3 +497,289 @@ def test_feedback_through_transpile_sampler_and_openqasm_3():
         result = QevedoSampler(seed=case).run([qc], shots=20_000).result()[0]
         joined = result.join_data().get_counts()
         assert total_variation(joined, exact) < 0.02, case
+
+
+# Qiskit Aer noise models (`noise_model=`).
+
+
+def noisy_literal_distribution(qc, model):
+    """The exact distribution of a circuit's classical bits under an Aer
+    noise model, written out from Aer's documented behaviour on density
+    matrices: each gate's (or reset's) error channel after it, a
+    measurement's error before it, a qubit's local error instead of the
+    all-qubit one, every measurement outcome and every recorded value (the
+    readout matrix's row for the outcome), and ``if_test`` bodies evaluated
+    on the recorded bits, without errors.
+
+    The state is a sum over the classical bits so far of unnormalised
+    density matrices, ``rho_bits`` with trace the probability of ``bits``:
+    branches that record the same bits add, so it holds at most
+    ``2^num_clbits`` matrices."""
+    from qiskit.quantum_info import DensityMatrix
+
+    def error(name, qargs):
+        local = model._local_quantum_errors.get(name, {}).get(tuple(qargs))
+        return local if local is not None else model._default_quantum_errors.get(name)
+
+    def noisy(state, name, qargs):
+        e = error(name, qargs)
+        return state if e is None else state.evolve(e.to_quantumchannel(), qargs)
+
+    def readout(q):
+        e = model._local_readout_errors.get((q,), model._default_readout_error)
+        return np.eye(2) if e is None else np.asarray(e.probabilities)
+
+    reset = Kraus([np.array([[1, 0], [0, 0]], dtype=complex), np.array([[0, 1], [0, 0]], dtype=complex)])
+    ensemble = {(False,) * qc.num_clbits: DensityMatrix.from_label("0" * qc.num_qubits)}
+    for instruction in qc.data:
+        op = instruction.operation
+        qargs = [qc.find_bit(q).index for q in instruction.qubits]
+        if op.name == "barrier":
+            continue
+        after = {}
+        for bits, state in ensemble.items():
+            if op.name == "measure":
+                state = noisy(state, "measure", qargs)
+                c = qc.find_bit(instruction.clbits[0]).index
+                matrix = readout(qargs[0])
+                for outcome in (0, 1):
+                    projected = state.evolve(np.diag([1 - outcome, outcome]).astype(complex), qargs)
+                    for record in (0, 1):
+                        if matrix[outcome][record] > 0:
+                            key = bits[:c] + (bool(record),) + bits[c + 1 :]
+                            term = projected.data * matrix[outcome][record]
+                            after[key] = after[key] + term if key in after else term
+                continue
+            if op.name == "if_else":
+                taken = evaluate_condition(qc, op.condition, bits)
+                block = op.blocks[0] if taken else (op.blocks[1] if len(op.blocks) > 1 else None)
+                if block is not None:
+                    state = state.evolve(block, qargs)
+            else:
+                state = state.evolve(reset if op.name == "reset" else op, qargs)
+                state = noisy(state, op.name, qargs)
+            after[bits] = state.data
+        ensemble = {bits: DensityMatrix(rho) for bits, rho in after.items()}
+    out = {}
+    for bits, state in ensemble.items():
+        key = "".join("1" if b else "0" for b in reversed(bits))
+        out[key] = out.get(key, 0.0) + float(np.real(np.trace(state.data)))
+    return out
+
+
+def random_pauli_error(noise, k, rng, scale):
+    """A random Pauli mixture on ``k`` qubits, written as Aer's labels."""
+    labels = ["".join(t) for t in itertools.product("IXYZ", repeat=k)][1:]
+    chosen = rng.choice(len(labels), int(rng.integers(1, 4)), replace=False)
+    weights = rng.uniform(0, scale, len(chosen))
+    return noise.pauli_error([(labels[j], float(w)) for j, w in zip(chosen, weights)] + [("I" * k, 1 - weights.sum())])
+
+
+def random_noise_model(n, rng, gates_1q, gates_2q, symmetric_readout):
+    """All-qubit errors on every gate, some local ones overriding them,
+    errors on measurements, and readout errors (symmetric or not)."""
+    noise = pytest.importorskip("qiskit_aer.noise")
+    model = noise.NoiseModel()
+    for name in gates_1q:
+        kind = int(rng.integers(3))
+        if kind == 0:
+            error = noise.depolarizing_error(float(rng.uniform(0, 0.15)), 1)
+        elif kind == 1:
+            error = random_pauli_error(noise, 1, rng, 0.1)
+        else:
+            error = noise.phase_damping_error(float(rng.uniform(0, 0.4)))
+        model.add_all_qubit_quantum_error(error, name)
+    for name in gates_2q:
+        if rng.random() < 0.5:
+            error = noise.depolarizing_error(float(rng.uniform(0, 0.2)), 2)
+        else:
+            error = random_pauli_error(noise, 2, rng, 0.08)
+        model.add_all_qubit_quantum_error(error, name)
+    if n > 1 and gates_2q:
+        # A local error on one ordered pair, and on one qubit.
+        a, b = (int(x) for x in rng.choice(n, 2, replace=False))
+        model.add_quantum_error(random_pauli_error(noise, 2, rng, 0.2), gates_2q[0], [a, b])
+    model.add_quantum_error(random_pauli_error(noise, 1, rng, 0.2), gates_1q[0], [int(rng.integers(n))])
+    model.add_all_qubit_quantum_error(random_pauli_error(noise, 1, rng, 0.1), "measure")
+    for q in range(n):
+        p0 = float(rng.uniform(0, 0.1))
+        p1 = p0 if symmetric_readout else float(rng.uniform(0, 0.1))
+        if q == 0 or rng.random() < 0.6:
+            model.add_readout_error(noise.ReadoutError([[1 - p0, p0], [p1, 1 - p1]]), [q])
+    return model
+
+
+def test_noise_model_on_dynamic_clifford_circuits_matches_its_meaning():
+    rng = np.random.default_rng(23)
+    backend = QevedoSimulator()
+    for case in range(24):
+        n = 1 + case % 4
+        qc = random_dynamic_circuit(n, rng)
+        model = random_noise_model(n, rng, ["h", "s", "sdg", "sx"], ["cx", "cz"], symmetric_readout=True)
+        exact = noisy_literal_distribution(qc, model)
+        result = backend.run(qc, shots=20_000, seed_simulator=case, noise_model=model).result()
+        assert result.results[0].metadata["method"] == "stabilizer"
+        counts = {k.replace(" ", ""): v for k, v in result.get_counts().items()}
+        assert set(counts) <= {k for k, p in exact.items() if p > 1e-12}, case
+        assert total_variation(counts, exact) < 0.02, case
+
+
+def test_noise_model_with_asymmetric_readout_and_t_gates():
+    rng = np.random.default_rng(29)
+    names = ["h", "s", "sx", "t", "tdg", "cx", "cz", "swap"]
+    for case in range(16):
+        n = 2 + case % 3
+        qc = random_circuit(n, 12, rng, names)
+        qc.measure_all()
+        model = random_noise_model(n, rng, ["h", "t", "sx"], ["cx", "swap"], symmetric_readout=False)
+        exact = noisy_literal_distribution(qc, model)
+        result = QevedoSimulator(noise_model=model).run(qc, shots=20_000, seed_simulator=case).result()
+        assert result.results[0].metadata["method"] in ("near_clifford", "stabilizer")
+        counts = {k.replace(" ", ""): v for k, v in result.get_counts().items()}
+        assert total_variation(counts, exact) < 0.02, case
+        # The sampler and per-shot memory see the same readout errors.
+        bits = QevedoSampler(seed=case, options={"noise_model": model}).run([qc], shots=20_000).result()[0]
+        assert total_variation(bits.join_data().get_counts(), exact) < 0.02, case
+        memory = (
+            QevedoSimulator(noise_model=model, memory=True)
+            .run(qc, shots=2000, seed_simulator=case)
+            .result()
+            .get_memory()
+        )
+        assert len(memory) == 2000
+
+
+def test_noise_model_against_aer():
+    aer = pytest.importorskip("qiskit_aer")
+    rng = np.random.default_rng(31)
+    for case in range(6):
+        n = 3
+        qc = random_dynamic_circuit(n, rng)
+        model = random_noise_model(n, rng, ["h", "s", "sdg", "sx"], ["cx", "cz"], symmetric_readout=True)
+        ours = QevedoSimulator(noise_model=model).run(qc, shots=40_000, seed_simulator=case).result().get_counts()
+        theirs = aer.AerSimulator(noise_model=model).run(qc, shots=40_000, seed_simulator=case).result().get_counts()
+        total = sum(theirs.values())
+        assert total_variation(ours, {k: v / total for k, v in theirs.items()}) < 0.025, case
+
+
+def test_noise_model_instructions():
+    noise = pytest.importorskip("qiskit_aer.noise")
+    model = noise.NoiseModel()
+    # Aer's labels put qubit 0 last: "XI" on cx(0, 1) is an X on qubit 1,
+    # Stim's IX (the first of pauli_channel_2's 15).
+    model.add_all_qubit_quantum_error(noise.pauli_error([("XI", 0.25), ("II", 0.75)]), "cx")
+    model.add_all_qubit_quantum_error(noise.pauli_error([("Z", 0.1), ("I", 0.9)]), "measure")
+    model.add_quantum_error(noise.pauli_error([("Y", 0.2), ("I", 0.8)]), "measure", [1])
+    model.add_all_qubit_quantum_error(noise.pauli_error([("ZIX", 0.05), ("III", 0.95)]), "ccx")
+    model.add_all_qubit_quantum_error(noise.amplitude_damping_error(0.1), "rx")  # not reached
+    qc = QuantumCircuit(3, 2)
+    qc.cx(0, 1)
+    qc.ccx(0, 1, 2)
+    qc.measure(0, 0)
+    qc.measure(1, 1)
+    circuit, _ = from_qiskit(qc, model)
+    assert circuit.instructions() == [
+        ("cx", [0, 1], []),
+        ("pauli_channel_2", [0, 1], [0.25] + [0.0] * 14),
+        ("ccx", [0, 1, 2], []),
+        ("correlated_error", [0, 1, 2], [0.05]),
+        ("z_error", [0], [0.1]),
+        ("measure", [0], [0.0]),
+        ("y_error", [1], [0.2]),
+        ("measure", [1], [1.0]),
+    ]
+    # The same Pauli mixture as Kraus operators, read through its chi
+    # matrix: the same channel, letters in the same order.
+    from qiskit.quantum_info import Pauli
+
+    kraus = noise.kraus_error([math.sqrt(0.75) * np.eye(4), math.sqrt(0.25) * Pauli("XI").to_matrix()])
+    as_kraus = noise.NoiseModel()
+    as_kraus.add_all_qubit_quantum_error(kraus, "cx")
+    instructions = from_qiskit(qc, as_kraus)[0].instructions()
+    assert instructions[1][:2] == ("pauli_channel_2", [0, 1])
+    assert instructions[1][2] == pytest.approx([0.25] + [0.0] * 14)
+    # "ZIX" is X on qubit 0 and Z on qubit 2: on |000>, only qubit 0 flips.
+    qc3 = QuantumCircuit(3)
+    qc3.ccx(0, 1, 2)
+    qc3.measure_all()
+    only = noise.NoiseModel()
+    only.add_all_qubit_quantum_error(noise.pauli_error([("ZIX", 0.05), ("III", 0.95)]), "ccx")
+    counts = QevedoSimulator(noise_model=only).run(qc3, shots=20_000, seed_simulator=1).result().get_counts()
+    assert set(counts) == {"000", "001"} and abs(counts["001"] / 20_000 - 0.05) < 0.008
+    # A symmetric readout error: the copy onto a scratch qubit is flipped.
+    model.add_readout_error(noise.ReadoutError([[0.9, 0.1], [0.1, 0.9]]), [0])
+    circuit, _ = from_qiskit(qc, model)
+    assert circuit.num_qubits == 4
+    assert circuit.instructions()[4:9] == [
+        ("z_error", [0], [0.1]),
+        ("cx", [0, 3], []),
+        ("x_error", [3], [0.1]),
+        ("measure", [3], [0.0]),
+        ("reset", [3], []),
+    ]
+    # Asymmetric ones are applied to the results, which a Circuit cannot hold.
+    model.add_readout_error(noise.ReadoutError([[0.9, 0.1], [0.3, 0.7]]), [1])
+    with pytest.raises(ValueError, match="asymmetric"):
+        from_qiskit(qc, model)
+    assert QevedoSimulator(noise_model=model).run(qc, shots=10).result().get_counts()
+
+
+def test_noise_model_rejections():
+    noise = pytest.importorskip("qiskit_aer.noise")
+    qc = QuantumCircuit(2, 2)
+    qc.h(0)
+    qc.measure(0, 0)
+    with qc.if_test((qc.clbits[0], 1)):
+        qc.x(1)
+    qc.measure(1, 1)
+    backend = QevedoSimulator()
+    for error, name in [
+        (noise.amplitude_damping_error(0.1), "h"),
+        (noise.thermal_relaxation_error(50, 70, 1), "h"),
+        (noise.reset_error(0.1), "h"),
+        (noise.coherent_unitary_error(np.diag([1, np.exp(0.1j)])), "h"),
+        (noise.pauli_error([("X", 0.1), ("I", 0.9)]), "x"),  # inside the if_test body
+    ]:
+        model = noise.NoiseModel()
+        model.add_all_qubit_quantum_error(error, name)
+        with pytest.raises(ValueError, match="Pauli channel|inside `if_test`"):
+            backend.run(qc, noise_model=model)
+    model = noise.NoiseModel()
+    model.add_all_qubit_readout_error(noise.ReadoutError([[0.9, 0.1], [0.2, 0.8]]))
+    with pytest.raises(ValueError, match="asymmetric readout error"):
+        backend.run(qc, noise_model=model)
+    # A noiseless model changes nothing; an error on an unused gate is fine.
+    model = noise.NoiseModel()
+    model.add_all_qubit_quantum_error(noise.amplitude_damping_error(0.1), "rx")
+    assert from_qiskit(qc, model)[0].instructions() == from_qiskit(qc)[0].instructions()
+
+
+def test_noisy_repetition_code_on_many_qubits():
+    noise = pytest.importorskip("qiskit_aer.noise")
+    # A distance-30 repetition code, 3 rounds: 59 qubits, on the stabilizer
+    # backend. Each data qubit gets an X error with probability p in each
+    # round (as an error on `id`), so each syndrome bit of round 1 fires
+    # with 2p(1-p) and each final data bit reads 1 with (3p + p^3 - ...)
+    # = (1 - (1 - 2p)^3) / 2.
+    d, rounds, p = 30, 3, 0.02
+    model = noise.NoiseModel()
+    model.add_all_qubit_quantum_error(noise.pauli_error([("X", p), ("I", 1 - p)]), "id")
+    qc = QuantumCircuit(2 * d - 1, rounds * (d - 1) + d)
+    for r in range(rounds):
+        for q in range(d):
+            qc.id(q)
+        for a in range(d - 1):
+            qc.cx(a, d + a)
+            qc.cx(a + 1, d + a)
+            qc.measure(d + a, r * (d - 1) + a)
+            qc.reset(d + a)
+    qc.measure(range(d), range(rounds * (d - 1), rounds * (d - 1) + d))
+    shots = 20_000
+    result = QevedoSimulator(noise_model=model).run(qc, shots=shots, seed_simulator=3).result()
+    assert result.results[0].metadata["method"] == "stabilizer"
+    bits = np.array([[c == "1" for c in reversed(k)] for k, v in result.get_counts().items() for _ in range(v)])
+    first = bits[:, : d - 1].mean()
+    data = bits[:, rounds * (d - 1) :].mean()
+    assert abs(first - 2 * p * (1 - p)) < 5 * math.sqrt(2 * p / (shots * (d - 1)))
+    expected = (1 - (1 - 2 * p) ** 3) / 2
+    assert abs(data - expected) < 5 * math.sqrt(expected / (shots * d))

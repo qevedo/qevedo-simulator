@@ -338,6 +338,34 @@ impl PyCircuit {
         Ok(slf)
     }
 
+    /// At most one of several Pauli products on `qubits`, product `i` with
+    /// probability `p_i`: `products` is a list of `(p_i, string)`, each
+    /// string one letter of `I`, `X`, `Y`, `Z` per qubit, the first letter
+    /// on `qubits[0]` (Stim's order, not Qiskit's little-endian labels).
+    /// The probabilities are unconditional and sum to at most 1; with
+    /// `qubits` a multiple of the strings' length, the channel acts on
+    /// each group of qubits in turn. Any Pauli channel on any number of
+    /// qubits, as Stim's chained `E`/`ELSE_CORRELATED_ERROR` or Aer's
+    /// `pauli_error`.
+    fn correlated_error(
+        mut slf: PyRefMut<'_, Self>,
+        qubits: Vec<usize>,
+        products: Vec<(f64, String)>,
+    ) -> PyResult<PyRefMut<'_, Self>> {
+        let channel = Noise::Correlated(products);
+        channel.check().map_err(value_error)?;
+        if qubits.is_empty() || !qubits.len().is_multiple_of(channel.arity()) {
+            return Err(value_error(format!(
+                "a correlated error on products of {} letters acts on groups of that many \
+                 qubits, not on {}",
+                channel.arity(),
+                qubits.len()
+            )));
+        }
+        slf.push_noise(channel, &qubits)?;
+        Ok(slf)
+    }
+
     /// Whether the circuit has noise channels (the stabilizer and
     /// near-Clifford backends run those).
     fn has_noise(&self) -> bool {

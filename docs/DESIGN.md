@@ -344,6 +344,24 @@ skipped. Six details:
   each qubit (`qasm.rs` `Parser::conditional`, `qiskit.py`
   `_append_if`). Paulis multiply up to a phase, and a phase conditioned
   on a measured (or never written) bit is unobservable.
+- *Qiskit Aer noise models become the same channels* (`qiskit.py`
+  `_Noise`). Each error goes where Aer puts it (after its gate or reset,
+  before its measurement; a qubit's local error replaces the all-qubit
+  one), as a mixture of Pauli products: `pauli_error` and
+  `depolarizing_error` are already Pauli circuits; other errors are read
+  through their chi matrix, `chi[P, Q] = Σ_j tr(P K_j) conj(tr(Q K_j)) / d²`
+  over the Kraus operators, which is diagonal exactly when the channel is
+  a Pauli mixture (phase damping is; amplitude damping, resets and
+  rotations are not, and are rejected). One- and two-qubit mixtures use
+  the inlined `Pauli1`/`Pauli2` channels, larger ones `Correlated`.
+  A readout error flips the record but not the qubit. A symmetric one is a
+  Pauli channel on a copy, measured through the scratch qubit as Stim's
+  `M(p)` is in feedback circuits, so `if_test` reads the flipped bit. An
+  asymmetric one is not: Pauli channels are unital, so a flip that depends
+  on the bit's value needs an AND of two random bits, which Clifford gates,
+  Pauli channels and XOR feedback cannot make. It is applied to the
+  results after the run, which is exact when nothing reads the bit during
+  the run, so it is rejected in circuits with `if_test`.
 - *Detection events are relative to the reference shot.* A detector fires
   when its measurements' parity differs from the noiseless circuit's, as in
   Stim. The sampler's reference shot is that noiseless run, so

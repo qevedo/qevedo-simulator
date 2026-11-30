@@ -18,6 +18,7 @@ benchmarks/
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
 │   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.10 vs 0.1.11; `_recheck` 0.1.13 vs 0.1.14 on the binaries that changed, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── mps.csv                 matrix product states: Qevedo vs Qiskit Aer vs quimb
 │   ├── nearclifford.csv        Clifford+T circuits: Qevedo vs Qiskit Aer
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
@@ -33,6 +34,7 @@ benchmarks/
 ├── bench_mpp.py                MPP, PAULI_CHANNEL_2 and correlated errors -> mpp*.csv
 ├── compare_feedback_stim.py    random circuits with classical feedback against Stim (pass/fail)
 ├── bench_dynamic.py            Qiskit dynamic circuits through backend.run against Aer -> dynamic.csv
+├── bench_aer_noise.py          Aer noise models through backend.run against Aer -> aer_noise.csv
 ├── compare_examples.py         the Rust examples of two builds interleaved -> examples_before_after.csv
 ├── compare_mps.py              times Qiskit Aer's and quimb's MPS simulators
 ├── compare_nearclifford.py     times Qiskit Aer's methods on Clifford+T circuits
@@ -205,6 +207,50 @@ shots. Conditions on several bits
 (`expr.bit_xor`, register values) and bodies with non-Pauli gates are not
 covered: Qevedo rejects them, while Aer runs them.
 
+## Noisy circuits with an Aer noise model (Qiskit)
+
+`bench_aer_noise.py` gives `QevedoSimulator` and `AerSimulator` the same
+`QuantumCircuit` and the same Qiskit Aer `NoiseModel` through
+`backend.run(..., noise_model=...)`: depolarizing errors after every CX
+(p = 0.001) and after H and T (p / 10), an X error after every reset (p),
+and readout errors of p (asymmetric, 0.01 and 0.03, in one case). Each
+simulator uses its defaults on all 4 vCPUs (`aer_noise_machine` in
+`machine.json`, 2026-11-30), best of 3, with the conversion of the circuit
+and the noise model included. Qevedo turns the errors into Pauli channels
+and samples Pauli frames off one reference shot (stabilizer backend), or
+runs its near-Clifford backend; Aer's automatic method picks its
+stabilizer method and simulates every shot again, or the state vector for
+the Clifford+T circuit. Every result is checked against Aer's: each
+classical bit's rate of 1s agrees within 5 standard errors (largest
+deviation in `max_z`, 1.15-3.45 here).
+
+| Circuit | Qubits | Shots | Qevedo | Qiskit Aer 0.18.4 | Aer / Qevedo |
+|---|---|---|---|---|---|
+| repetition d=25, 10 rounds | 49 | 1,000 | 0.0065 s | 0.557 s | 86× |
+| repetition d=25, 10 rounds | 49 | 10,000 | 0.0150 s | 5.095 s | 339× |
+| repetition d=50, 20 rounds | 99 | 1,000 | 0.0227 s | 2.748 s | 121× |
+| repetition d=50, 20 rounds | 99 | 10,000 | 0.0818 s | 27.822 s | 340× |
+| repetition d=25, 10 rounds, feedback resets | 49 | 1,000 | 0.0114 s | 0.862 s | 76× |
+| repetition d=25, 10 rounds, feedback resets | 49 | 10,000 | 0.0217 s | 8.261 s | 381× |
+| ghz 100 | 100 | 1,000 | 0.0032 s | 0.205 s | 63× |
+| ghz 100 | 100 | 10,000 | 0.0058 s | 1.782 s | 305× |
+| ghz 100, asymmetric readout | 100 | 1,000 | 0.0059 s | 0.179 s | 30× |
+| ghz 100, asymmetric readout | 100 | 10,000 | 0.0355 s | 1.770 s | 50× |
+| clifford+T 16 qubits, 8 T | 16 | 1,000 | 0.0028 s | 11.378 s | 4,031× |
+| clifford+T 16 qubits, 8 T | 16 | 10,000 | 0.0049 s | 113.051 s | 23,303× |
+
+The repetition codes measure each ancilla and reset it (by `reset`, or in
+the feedback case by an `if_test` X on the result, where Qevedo measures
+through a scratch qubit so that the `if_test` reads the flipped bit).
+Asymmetric readout errors cost Qevedo the most: they are applied in Python
+to every shot's bits after the run (0.0355 s at 10,000 shots against
+0.0058 s symmetric). The Clifford+T ratio compares unlike methods: Aer
+runs a 16-qubit state vector once per shot when there is noise, Qevedo's
+near-Clifford backend keeps a small dense part and shares it between
+shots. Errors that are not Pauli channels (amplitude damping, thermal
+relaxation, so the models of `NoiseModel.from_backend`) are rejected by
+Qevedo and run by Aer.
+
 ## Before and after a change (Rust examples)
 
 `compare_examples.py` runs the benchmark examples (`bench`, `shots`,
@@ -359,6 +405,9 @@ cargo build --release --example stabilizer
 
 # Records and detection events into NumPy, bool and bit-packed, against Stim.
 .bench-venv/bin/python benchmarks/bench_output.py
+# Aer noise models through Qiskit, against Aer (pip install qiskit-aer).
+python benchmarks/bench_aer_noise.py
+
 # Two builds of the package, interleaved (each venv has one build installed).
 .bench-venv/bin/python benchmarks/compare_builds.py --before /venv-old/bin/python --after /venv-new/bin/python
 
