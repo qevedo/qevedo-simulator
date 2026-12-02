@@ -1,0 +1,24 @@
+simulator,case,qubits,shots,seconds,runs,method,check,version
+qvd,"random 20 qubits, 14 cycles",20,1000,0.0386,3,statevector,pass,0.1.20
+qsim,"random 20 qubits, 14 cycles",20,1000,0.0460,3,,pass,0.22.1
+cirq,"random 20 qubits, 14 cycles",20,1000,1.4476,3,,pass,1.7.0
+qvd,"random 26 qubits, 14 cycles",26,1000,2.0574,3,statevector,pass,0.1.20
+qsim,"random 26 qubits, 14 cycles",26,1000,4.1384,3,,pass,0.22.1
+qvd,"clifford+t 24 qubits, 33 T",24,1000,0.1275,3,near_clifford,pass,0.1.20
+qsim,"clifford+t 24 qubits, 33 T",24,1000,0.5376,3,,pass,0.22.1
+cirq,"clifford+t 24 qubits, 33 T",24,1000,10.0557,3,,pass,1.7.0
+qvd,"clifford+t 40 qubits, 33 T",40,1000,0.1640,3,near_clifford,pass,0.1.20
+qvd,ghz 100,100,10000,0.0063,3,stabilizer,pass,0.1.20
+stim,ghz 100,100,10000,0.0102,3,,pass,1.16.0
+cirq-clifford,ghz 100,100,10000,123.6340,1,,pass,1.7.0
+qvd,ghz 1000,1000,10000,0.0340,3,stabilizer,pass,0.1.20
+stim,ghz 1000,1000,10000,0.0801,3,,pass,1.16.0
+qvd,teleport 50,50,10000,0.0092,3,stabilizer,pass,0.1.20
+stim,teleport 50,50,10000,0.0098,3,,pass,1.16.0
+cirq,teleport 50,50,10000,178.8067,1,,pass,1.7.0
+qvd,teleport 200,200,10000,0.0213,3,stabilizer,pass,0.1.20
+stim,teleport 200,200,10000,0.0498,3,,pass,1.16.0
+qvd,"repetition d=15, 15 rounds, p=0.001",29,10000,0.0235,3,stabilizer,pass,0.1.20
+stim,"repetition d=15, 15 rounds, p=0.001",29,10000,0.0548,3,,pass,1.16.0
+qvd,"repetition d=31, 31 rounds, p=0.001",61,10000,0.0844,3,stabilizer,pass,0.1.20
+stim,"repetition d=31, 31 rounds, p=0.001",61,10000,0.2504,3,,pass,1.16.0

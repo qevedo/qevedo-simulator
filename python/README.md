@@ -185,4 +185,57 @@ evs = QevedoEstimator().run([(qc, ["ZZ", "XX"])]).result()[0].data.evs          
 - `run`, `statevector` and `expectation` also take a `QuantumCircuit`
   directly. `statevector` keeps its global phase.
 
+## From Cirq
+
+`pip install qevedo-simulator[cirq]`. `qevedo.simulator.cirq` has a
+`cirq.Sampler` and the converter:
+
+```python
+import cirq
+from qevedo.simulator.cirq import QevedoSampler, final_state_vector, from_cirq
+
+a, b = cirq.LineQubit.range(2)
+bell = cirq.Circuit(cirq.H(a), cirq.CNOT(a, b))
+
+sampler = QevedoSampler(seed=1)
+result = sampler.run(bell + cirq.measure(a, b, key="m"), repetitions=1000)  # cirq.Result
+result.histogram(key="m")                                                   # Counter({0: ..., 3: ...})
+sampler.last_methods                                                        # ['stabilizer']
+
+state = final_state_vector(bell)          # as cirq.final_state_vector, global phase included
+noisy = QevedoSampler(noise=cirq.depolarize(0.001))    # any cirq.NOISE_MODEL_LIKE
+```
+
+- `QevedoSampler` is a `cirq.Sampler`, so `run_sweep` over parameter sweeps,
+  `sample` (a pandas frame), `run_batch` and `sample_expectation_values`
+  work. It picks the method as `run` does and lists it in `last_methods`.
+  Options: `method`, `noise`, `seed` (a seed or random state), `precision`,
+  `max_bond_dimension`, `truncation_threshold`, `threads`.
+- Gates are matched to the simulator's own gates by their matrices, up to a
+  global phase that is kept aside (and returned by `final_state_vector`):
+  `X**0.5`, `rx(π/2)` and `PhasedXPowGate(0, 0.5)` are all `sx`, `CZ**t` is a
+  controlled phase, a controlled one-qubit gate becomes `cp`, `crx`, `cry`
+  and `crz`. Other Clifford gates (`ISWAP`, Clifford `MatrixGate`s) are
+  rebuilt from their stabilizer tableaux, so a Clifford circuit is recognised
+  as one whatever gate family it is written in, and runs on the stabilizer
+  backend. Other gates on up to four qubits (`FSimGate`, `ISwapPowGate`,
+  `MatrixGate`, ...) run as their exact matrices; larger ones through their
+  Cirq decompositions. Unresolved parameters are rejected.
+- `cirq.measure` on any qubits with any key, with `invert_mask`, anywhere in
+  the circuit; a key measured again (as in `CircuitOperation` loops) becomes
+  Cirq's records, one instance per measurement. `cirq.reset`.
+- `op.with_classical_controls(key)` on a key of one measured qubit, with a
+  Pauli body, becomes classical feedback (teleportation and resets by
+  measurement stay on the stabilizer backend). Other conditions and bodies
+  are rejected.
+- Noise channels that are Pauli channels, whatever they are written as
+  (`depolarize` on any number of qubits, `bit_flip`, `phase_flip`,
+  `asymmetric_depolarize`, `phase_damp`, Kraus channels whose chi matrix is
+  diagonal), run on the stabilizer and near-Clifford backends; amplitude
+  damping and readout confusion matrices are rejected, naming the operation.
+- `from_cirq(circuit)` returns `(Circuit, keys, global_phase)`: the Qevedo
+  circuit, each key's classical bits per measurement, and the phase dropped.
+  Qubits are ordered by `qubit_order` (Cirq's default: sorted), the first
+  being the most significant bit of `final_state_vector`'s index, as in Cirq.
+
 License: MIT.

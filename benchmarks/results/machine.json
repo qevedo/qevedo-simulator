@@ -110,5 +110,20 @@
       "numpy": "2.5.3"
     },
     "notes": "aer_noise.csv by benchmarks/bench_aer_noise.py: the same QuantumCircuit and the same qiskit_aer NoiseModel through QevedoSimulator(noise_model=...).run and AerSimulator(noise_model=...).run (defaults: Qevedo auto, Aer automatic, both on all 4 vCPUs), no transpiling, best of 3, including conversion of the circuit and the noise model; check column: every classical bit's rate of 1s agrees with Aer's within 5 standard errors (max_z). qevedo-simulator 0.1.19 (the build released as 0.1.19)."
+  },
+  "cirq_machine": {
+    "date": "2026-12-02",
+    "cpu": "Intel Xeon @ 2.30 GHz cloud virtual machine, 4 vCPUs (AVX2, FMA, AVX-512)",
+    "memory": "15 GB",
+    "os": "Linux 6.18",
+    "rustc": "1.100.1",
+    "python_packages": {
+      "cirq-core": "1.7.0",
+      "qsimcirq": "0.22.1",
+      "stim": "1.16.0",
+      "stimcirq": "1.16.0",
+      "numpy": "2.5.5"
+    },
+    "notes": "cirq.csv by benchmarks/bench_cirq.py: the same cirq.Circuit through each simulator's cirq.Sampler.run (QevedoSampler auto on 4 threads, qsimcirq.QSimSimulator with t = 4, cirq.Simulator, cirq.CliffordSimulator, stimcirq.StimSampler), conversion included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.20 built for x86-64-v3 (the wheels' instruction set)."
   }
 }

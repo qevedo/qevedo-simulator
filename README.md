@@ -35,7 +35,12 @@ feed-forward is Pauli corrections (`if_test` on one bit) run there too:
 constant-depth GHZ and repetition-code circuits of 49–200 qubits. Qiskit
 Aer noise models of Pauli errors (depolarizing, Pauli and readout errors)
 run on the same backends: 30–381× faster than Aer with the same
-`NoiseModel` on noisy repetition codes and GHZ states. Other circuits too large
+`NoiseModel` on noisy repetition codes and GHZ states. Cirq circuits run
+through a `cirq.Sampler` (`qevedo.simulator.cirq`), noise, mid-circuit
+measurements and classical control included: 1.2–4.2× faster than qsim on
+random and Clifford+T circuits of 20–26 qubits and 1.1–3.0× faster than
+Stim's `stimcirq` sampler on GHZ, teleportation and noisy repetition-code
+circuits, all through the same interface. Other circuits too large
 for a state vector run on a matrix product state backend, exact while the
 entanglement is low and approximate, with a fidelity estimate, beyond: it is
 1.6–14× faster than the faster of Qiskit Aer's and quimb's MPS simulators on
@@ -385,6 +390,42 @@ them, naming the gate, and Aer runs them. In the tests, random dynamic
 circuits under random noise models match a density-matrix evaluation of
 Aer's documented behaviour, and agree with Aer itself.
 
+### Circuits from Cirq
+
+`qevedo.simulator.cirq.QevedoSampler` is a `cirq.Sampler`: Cirq's gates are
+matched to the simulator's own by their matrices (global phase kept aside),
+so a Clifford circuit is recognised as one whatever gate family it is
+written in, and Clifford+T circuits reach the near-Clifford backend;
+measurements anywhere (with `invert_mask` and repeated keys), resets,
+`with_classical_controls` on one measured qubit with a Pauli body (as
+feedback), and Pauli noise channels (`depolarize`, `bit_flip`,
+`asymmetric_depolarize`, `phase_damp`, Kraus channels that are Pauli
+channels, or a `noise=` model) all run. Through `cirq.Sampler.run` on a
+4-vCPU VM, conversion included, against each simulator that can run the
+case (`benchmarks/bench_cirq.py`, every result checked: cross-entropy
+against the exact distribution, GHZ and teleportation invariants, the
+repetition code's detector rates against Stim's):
+
+| Circuit | Qubits | Shots | Qevedo | qsim 0.22.1 | Stim 1.16 (stimcirq) | Cirq 1.7 |
+|---|---|---|---|---|---|---|
+| random (FSim), 14 cycles | 26 | 1,000 | **2.06 s** | 4.14 s | — | — |
+| Clifford+T, 33 T | 24 | 1,000 | **0.128 s** | 0.538 s | — | 10.1 s |
+| GHZ | 1000 | 10,000 | **0.034 s** | — | 0.080 s | — |
+| teleportation, classical control | 200 | 10,000 | **0.021 s** | — | 0.050 s | — |
+| repetition d = 31, 31 rounds, p = 0.001 | 61 | 10,000 | **0.084 s** | — | 0.250 s | — |
+
+All 10 cases are in the [benchmarks README](benchmarks/README.md#cirq-circuits-cirqsampler)
+(1.2–4.2× against qsim, 1.1–3.0× against Stim, 38–19,600× against Cirq's
+own simulators). The smallest margins are at the small end (random circuits
+of 20 qubits, 1.2× qsim; teleportation along 50 qubits, 1.1× Stim), where
+reading the circuit in Python is a large part of Qevedo's time. Not
+covered: channels that are not Pauli channels (amplitude damping), readout
+confusion matrices, and classical control on several bits or with
+non-Pauli bodies; Qevedo rejects them, naming the operation, and Cirq's
+simulators run them. In the tests, every gate family (and 60 random
+circuits) gives Cirq's final state exactly, global phase included, and 24
+random noisy dynamic circuits match an exact density-matrix evaluation.
+
 ### Low-entanglement circuits (MPS)
 
 ![MPS benchmark: Qevedo vs Qiskit Aer vs quimb](benchmarks/charts/mps.svg)
@@ -694,6 +735,25 @@ errors run too (`QevedoSimulator(noise_model=...)`, see
 [noisy circuits from Qiskit](#noisy-circuits-from-qiskit-aer-noise-models)).
 See [python/README.md](python/README.md#from-qiskit).
 
+### From Cirq
+
+```bash
+pip install "qevedo-simulator[cirq]"   # cirq-core 1.4 or later
+```
+
+```python
+import cirq
+from qevedo.simulator.cirq import QevedoSampler, final_state_vector
+
+result = QevedoSampler(seed=1).run(circuit, repetitions=1000)          # cirq.Result
+noisy = QevedoSampler(noise=cirq.depolarize(0.001)).run(circuit, repetitions=1000)
+state = final_state_vector(unmeasured)        # as cirq.final_state_vector, with its global phase
+```
+
+`run_sweep`, `sample`, `run_batch` and `sample_expectation_values` come
+with `cirq.Sampler`. See [circuits from Cirq](#circuits-from-cirq) and
+[python/README.md](python/README.md#from-cirq).
+
 ### From Rust
 
 ```rust
@@ -863,6 +923,9 @@ python3 -m venv .bench-venv
 # Aer noise models through Qiskit's backend.run, against Aer:
 .bench-venv/bin/python benchmarks/bench_aer_noise.py     # -> results/aer_noise.csv
 
+# Cirq circuits through cirq.Sampler, against Cirq, qsim and Stim:
+.bench-venv/bin/python benchmarks/bench_cirq.py          # -> results/cirq.csv
+
 # Expectation values against IBM's pauli-prop (pip install pauli-prop):
 .bench-venv/bin/python benchmarks/compare_pauliprop.py /tmp/k.qasm Z62 --atol 1e-5
 .bench-venv/bin/python benchmarks/bench_pauliprop.py     # every case -> results/pauliprop.csv
@@ -894,8 +957,9 @@ off). `QVD_PLACEMENT=pcores|pthreads|allcores|all` selects the threads.
    frames).
 7. ~~Qiskit integration~~ (done: `qevedo.simulator.qiskit` with a
    `BackendV2`, `SamplerV2` and `EstimatorV2`, dynamic circuits with Pauli
-   feed-forward, and Aer noise models of Pauli and readout errors); Cirq
-   and PennyLane are still to do.
+   feed-forward, and Aer noise models of Pauli and readout errors).
+8. ~~Cirq integration~~ (done: `qevedo.simulator.cirq`, a `cirq.Sampler`
+   with noise and classical control); PennyLane is still to do.
 
 ## License
 

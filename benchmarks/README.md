@@ -19,6 +19,7 @@ benchmarks/
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
 │   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.10 vs 0.1.11; `_recheck` 0.1.13 vs 0.1.14 on the binaries that changed, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
+│   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── mps.csv                 matrix product states: Qevedo vs Qiskit Aer vs quimb
 │   ├── nearclifford.csv        Clifford+T circuits: Qevedo vs Qiskit Aer
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
@@ -35,6 +36,7 @@ benchmarks/
 ├── compare_feedback_stim.py    random circuits with classical feedback against Stim (pass/fail)
 ├── bench_dynamic.py            Qiskit dynamic circuits through backend.run against Aer -> dynamic.csv
 ├── bench_aer_noise.py          Aer noise models through backend.run against Aer -> aer_noise.csv
+├── bench_cirq.py               Cirq circuits through cirq.Sampler against Cirq, qsim, Stim -> cirq.csv
 ├── compare_examples.py         the Rust examples of two builds interleaved -> examples_before_after.csv
 ├── compare_mps.py              times Qiskit Aer's and quimb's MPS simulators
 ├── compare_nearclifford.py     times Qiskit Aer's methods on Clifford+T circuits
@@ -251,6 +253,51 @@ shots. Errors that are not Pauli channels (amplitude damping, thermal
 relaxation, so the models of `NoiseModel.from_backend`) are rejected by
 Qevedo and run by Aer.
 
+## Cirq circuits (`cirq.Sampler`)
+
+`bench_cirq.py` samples the same `cirq.Circuit` through the `cirq.Sampler`
+interface of each simulator, so every time includes converting the
+circuit: Qevedo's `QevedoSampler` (method "auto"), Cirq's `cirq.Simulator`
+(or `cirq.CliffordSimulator` for GHZ), `qsimcirq.QSimSimulator` and Stim's
+`stimcirq.StimSampler`, each where it can run the case, all 4 vCPUs of the
+VM for Qevedo and qsim (`cirq_machine` in `machine.json`, 2026-12-02), best
+of 3; a run over 120 s is recorded once (`runs` = 1). Every result is
+checked (the `check` column): the random and Clifford+T samples' linear
+cross-entropy against the exact probabilities is within 5σ of its exact
+expectation (the reference state is Qevedo's, checked against qsim's), GHZ
+qubits agree, the teleported state undone reads 0, and every check of the
+noisy repetition codes fires at Stim's rate in every round within 5σ.
+
+| Circuit | Qubits | Shots | Qevedo (method) | qsim 0.22.1 | Stim 1.16 (stimcirq) | Cirq 1.7 | Best other / Qevedo |
+|---|---|---|---|---|---|---|---|
+| random, 14 cycles | 20 | 1,000 | 0.0386 s (state vector) | 0.0460 s | — | 1.448 s | 1.2× |
+| random, 14 cycles | 26 | 1,000 | 2.057 s (state vector) | 4.138 s | — | — | 2.0× |
+| Clifford+T, 33 T | 24 | 1,000 | 0.1275 s (near-Clifford) | 0.538 s | — | 10.06 s | 4.2× |
+| Clifford+T, 33 T | 40 | 1,000 | 0.1640 s (near-Clifford) | — | — | — | — |
+| GHZ | 100 | 10,000 | 0.0063 s (stabilizer) | — | 0.0102 s | 123.6 s (Clifford, 1 run) | 1.6× |
+| GHZ | 1000 | 10,000 | 0.0340 s (stabilizer) | — | 0.0801 s | — | 2.4× |
+| teleportation, classical control | 50 | 10,000 | 0.0092 s (stabilizer) | — | 0.0098 s | 178.8 s (1 run) | 1.1× |
+| teleportation, classical control | 200 | 10,000 | 0.0213 s (stabilizer) | — | 0.0498 s | — | 2.3× |
+| repetition d = 15, 15 rounds, p = 0.001 | 29 | 10,000 | 0.0235 s (stabilizer) | — | 0.0548 s | — | 2.3× |
+| repetition d = 31, 31 rounds, p = 0.001 | 61 | 10,000 | 0.0844 s (stabilizer) | — | 0.250 s | — | 3.0× |
+
+The cases: *random*, Google-style random circuits on a line (each cycle
+`X**0.5`, `Y**0.5` or `PhasedXPowGate(0.25, 0.5)` on every qubit, then
+`FSimGate(π/2, π/6)` on alternating pairs, which Qevedo runs as exact
+two-qubit matrices); *Clifford+T*, 400 random H, S, CX and T gates after an
+H layer; *teleportation*, a state passed down a line by one-bit
+teleportation with a classically controlled X per hop
+(`with_classical_controls`); *repetition*, d rounds of ZZ checks with
+`cirq.depolarize(p, 2)` after every CX, `cirq.bit_flip(p)` before every
+measurement, and ancillas reset. Qevedo's time includes reading the Cirq
+circuit in Python (for the repetition code at d = 31, 0.026 s of the
+0.084 s), as stimcirq's includes its own conversion to Stim. At 40 qubits
+no state vector fits, so only Qevedo's near-Clifford backend runs the
+Clifford+T case. Not covered: noise channels that are not Pauli channels
+(amplitude damping), readout confusion matrices, and classical control on
+several bits or with non-Pauli bodies; Qevedo rejects them, Cirq's
+simulators run them.
+
 ## Before and after a change (Rust examples)
 
 `compare_examples.py` runs the benchmark examples (`bench`, `shots`,
@@ -407,6 +454,9 @@ cargo build --release --example stabilizer
 .bench-venv/bin/python benchmarks/bench_output.py
 # Aer noise models through Qiskit, against Aer (pip install qiskit-aer).
 python benchmarks/bench_aer_noise.py
+# Cirq circuits through cirq.Sampler, against Cirq, qsim and Stim
+# (pip install cirq-core qsimcirq stimcirq).
+python benchmarks/bench_cirq.py
 
 # Two builds of the package, interleaved (each venv has one build installed).
 .bench-venv/bin/python benchmarks/compare_builds.py --before /venv-old/bin/python --after /venv-new/bin/python

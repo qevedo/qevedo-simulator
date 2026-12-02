@@ -7,6 +7,100 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-02 — Cirq sampler and converter (0.1.20)
+
+**What.**
+- `qevedo.simulator.cirq` (new, `python/python/qevedo/simulator/cirq.py`):
+  `QevedoSampler`, a `cirq.Sampler` (`run_sweep`; Cirq supplies `run`,
+  `sample`, `run_batch`, `sample_expectation_values`), with `method`,
+  `noise` (any `cirq.NOISE_MODEL_LIKE`, applied by `with_noise`), `seed`
+  (seed or random state), `precision`, `max_bond_dimension`,
+  `truncation_threshold`, `threads`, and `last_methods`; `from_cirq`
+  (Qevedo circuit, measurement keys per instance, dropped global phase);
+  `final_state_vector` (Cirq's big-endian order, global phase included).
+- Gates: each distinct gate's matrix is matched once (`_Recipe`) to the
+  simulator's native gates up to a global phase: one-qubit gates as named
+  Cliffords, a phase gate or `u` (angles within 1e-12 of a multiple of π/4
+  snapped); two-qubit gates as `swap`, a controlled one-qubit gate with
+  either qubit as control (`cx`/`cy`/`cz`, or a phase on the control and
+  `cp`, `crx`, or `crz cry crz`), `rzz` or `rxx`; `ccx`, `ccz` (H CCX H),
+  `cswap`. Clifford gates not matched (ISWAP, FSim(π/2, 0), Clifford
+  `MatrixGate`s) go through Cirq's decomposition or, when that uses
+  non-Clifford angles, their stabilizer tableau, accepted only if every
+  step is Clifford and the product equals the matrix up to the recorded
+  phase. Other gates on up to four qubits run as matrices, larger ones
+  through their Cirq decompositions; `CircuitOperation`s are unrolled.
+- Measurements on any qubits with `invert_mask` (X, measure, X) and
+  repeated keys (Cirq records, one instance per measurement); resets;
+  `with_classical_controls` on a key of one measured qubit with a Pauli
+  body as `Circuit.feedback`; noise channels read as Pauli channels from
+  their mixture or, for Kraus-only channels, a diagonal chi matrix
+  (`pauli_channel_1`, `pauli_channel_2`, `correlated_error`). Amplitude
+  damping, confusion matrices, multi-qubit or non-Pauli classical control,
+  Pauli-basis measurements and unresolved parameters are rejected, naming
+  the operation.
+- Per-gate caches of the operation kind, recipe, channel and Pauli body;
+  counts decoded into shots with one `np.frombuffer`.
+- `python/tests/test_cirq.py` (76 tests), `benchmarks/bench_cirq.py`,
+  `results/cirq.csv`, `cirq_machine` in `machine.json`; `cirq` extra and
+  `cirq-core` in the `test` extra of `pyproject.toml`; README, python/README,
+  benchmarks README.
+
+**Why.** Next item 1 named Cirq and PennyLane devices. Cirq is the second
+most used Python circuit framework, and its own simulator is a NumPy state
+vector: 38-19,600× slower than Qevedo here, and with no stabilizer or
+near-Clifford path through the same interface (`cirq.CliffordSimulator`
+runs shot by shot without noise). A sampler makes all of Qevedo's backends,
+noise and feedback available to Cirq code unchanged, and it can be verified
+end to end today against Cirq itself (exact states, an exact density-matrix
+reference). The other candidates: XOR conditions are small and help few
+circuits; thermal relaxation needs per-shot branching of the reference
+shot (see experiments.md, Considered); the near-Clifford speed-ups improve
+paths that already run.
+
+**Measured** (4-vCPU Xeon VM, `cirq.Sampler.run`, conversion included,
+best of 3, 0.1.20 built for x86-64-v3; every result checked):
+
+| Circuit | Qubits | Shots | Qevedo | qsim 0.22.1 | Stim 1.16 (stimcirq) | Cirq 1.7 |
+|---|---|---|---|---|---|---|
+| random, 14 cycles | 20 | 1,000 | 0.0386 s | 0.0460 s | — | 1.448 s |
+| random, 14 cycles | 26 | 1,000 | 2.057 s | 4.138 s | — | — |
+| Clifford+T, 33 T | 24 | 1,000 | 0.1275 s | 0.538 s | — | 10.06 s |
+| Clifford+T, 33 T | 40 | 1,000 | 0.1640 s | — | — | — |
+| GHZ | 100 | 10,000 | 0.0063 s | — | 0.0102 s | 123.6 s (Clifford, 1 run) |
+| GHZ | 1000 | 10,000 | 0.0340 s | — | 0.0801 s | — |
+| teleport | 50 | 10,000 | 0.0092 s | — | 0.0098 s | 178.8 s (1 run) |
+| teleport | 200 | 10,000 | 0.0213 s | — | 0.0498 s | — |
+| repetition d = 15, p = 0.001 | 29 | 10,000 | 0.0235 s | — | 0.0548 s | — |
+| repetition d = 31, p = 0.001 | 61 | 10,000 | 0.0844 s | — | 0.2504 s | — |
+
+Correctness: every gate family on generic inputs and 60 random 5-qubit
+circuits equal `cirq.final_state_vector` with phase (atol 1e-12 / 1e-10;
+an earlier 200-circuit probe: max error 1.3e-15); 24 random noisy dynamic
+circuits (Clifford and near-Clifford pools, inverted and repeated keys,
+resets, feedback, eight channel kinds) within 5σ + 3 counts of an exact
+branching density-matrix evaluation at 20,000 shots; Clifford circuits in
+every Cirq spelling and random signed Clifford matrices run on the
+stabilizer backend; a 51-qubit noisy repetition code agrees with its
+closed form. Six mutations (invert mask, feedback letter, `pauli_channel_2`
+letter order, phase on `crx`'s control, tableau signs, chi letter order)
+each fail a test. The suite also passes on cirq-core 1.4.1 with NumPy 1.26.
+Full Python suite 238 passed; Rust suite unchanged and passing. No Rust
+code changed, and `qiskit.py` and `__init__.py` are untouched, so no
+existing path can have slowed.
+
+**Learned.** Qiskit's `cu` is a matrix in Qevedo's core (only the variants
+in `qasm::gate` are native), and Cirq's decompositions of Clifford
+matrices pass through non-Clifford angles: backend selection depends on
+emitting native Clifford gates, so the converter rebuilds such gates from
+their tableaux. Python conversion was the whole margin against Stim on
+small circuits (teleport 50: 0.042 s before the caches and the vectorised
+decoding, 0.0092 s after, Stim 0.0098 s).
+
+**Next.** PennyLane device; XOR classical conditions (Qiskit and Cirq);
+symmetric readout confusion in Cirq; thermal relaxation by per-pattern
+reference shots.
+
 ## 2026-11-30 — Qiskit Aer noise models on the stabilizer and near-Clifford backends (0.1.19)
 
 **What.**
