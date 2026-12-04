@@ -238,4 +238,56 @@ noisy = QevedoSampler(noise=cirq.depolarize(0.001))    # any cirq.NOISE_MODEL_LI
   Qubits are ordered by `qubit_order` (Cirq's default: sorted), the first
   being the most significant bit of `final_state_vector`'s index, as in Cirq.
 
+## From PennyLane
+
+`pip install qevedo-simulator[pennylane]` (PennyLane 0.42 or later)
+registers the device `"qevedo.simulator"`:
+
+```python
+import pennylane as qml
+
+dev = qml.device("qevedo.simulator", wires=4, seed=1)
+
+@qml.qnode(dev)
+def energy(params):
+    for w in range(4):
+        qml.RY(params[w], w)
+    for w in range(3):
+        qml.CNOT([w, w + 1])
+    return qml.expval(qml.Z(0) @ qml.Z(1) + 0.5 * qml.X(2))
+
+energy(qml.numpy.array([0.1, 0.2, 0.3, 0.4], requires_grad=True))   # exact
+qml.grad(energy)(...)                                              # parameter shift
+qml.set_shots(energy, 1000)(...)                                   # sampled
+```
+
+- With shots, the circuit (each measured observable rotated into the
+  computational basis by PennyLane) runs with `run`, which picks the
+  stabilizer, near-Clifford, state-vector or MPS backend as everywhere else;
+  `dev.last_methods` lists the method per tape. `qml.sample`, `qml.counts`,
+  `qml.probs`, `qml.expval` and `qml.var` come from the shots, shot vectors
+  from one run. Pauli noise channels (`qml.BitFlip`, `qml.PhaseFlip`,
+  `qml.DepolarizingChannel`, `qml.PauliError`) are sampled exactly.
+- Without shots, expectation values and variances of Pauli sums on Clifford
+  circuits of more than `propagation_above` (16) qubits, or on any circuit
+  of more than `max_statevector_qubits` (30), come from Pauli propagation,
+  exact by default (`min_abs_coefficient=0`): one Pauli string per term on a
+  Clifford circuit of any size, but exponential in the number of non-Clifford
+  rotations, so set `min_abs_coefficient` or `max_terms` for large
+  non-Clifford circuits. Everything else (`qml.state`, `qml.probs`,
+  `qml.density_matrix`, any observable) comes from the final state vector
+  in double precision, global phase included; Pauli sums are evaluated on it
+  directly. Noise needs shots.
+- Gates matching a native gate exactly (`PauliX` to `Toffoli`, `CSWAP`,
+  `IsingXX`, `IsingZZ`, `U3`, `PhaseShift`, controlled rotations,
+  `GlobalPhase`) run as it, `QubitUnitary` on two to four wires as its
+  matrix, everything else through PennyLane's decompositions. Mid-circuit
+  measurements, `qml.cond` and resets are deferred by PennyLane, which keeps
+  Pauli corrections Clifford. Gradients use parameter shift (adjoint
+  differentiation is not implemented, so gradients of small circuits are
+  slower than on `lightning.qubit`).
+- Options: `seed`, `method`, `precision`, `max_bond_dimension`,
+  `truncation_threshold`, `threads`, `propagation_above`,
+  `max_statevector_qubits`, `min_abs_coefficient`, `max_terms`.
+
 License: MIT.

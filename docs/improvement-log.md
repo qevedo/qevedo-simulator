@@ -7,6 +7,101 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-04 — PennyLane device (0.1.21)
+
+**What.** A new module, `python/python/qevedo/simulator/pennylane.py`: a
+PennyLane device (`qml.devices.Device`) registered as `"qevedo.simulator"`
+through the `pennylane.plugins` entry point (`pyproject.toml`; extra
+`[pennylane]`, PennyLane 0.42 or later; also in the `test` extra so CI runs
+it). Preprocessing is PennyLane's own (`validate_device_wires`,
+`defer_measurements`, `decompose`, `broadcast_expand`) plus one transform
+that splits and diagonalises observables only for tapes with shots.
+
+- *Gates*: exact native matches (`PauliX` ... `Toffoli`, `CSWAP`,
+  `IsingXX`/`IsingZZ` as `rxx`/`rzz`, `U3` as `u`, `PhaseShift`, `CRX/CRY/CRZ`,
+  `ControlledPhaseShift`, adjoints of S, T, SX), `GlobalPhase` kept aside,
+  `QubitUnitary` on 2-4 wires as its matrix, everything else through
+  PennyLane's decompositions.
+- *With shots*: one `run` per tape (stabilizer, near-Clifford, state vector
+  or MPS); `BitFlip`, `PhaseFlip`, `DepolarizingChannel`, `PauliError` as
+  Pauli channels. `qml.counts` of wires is tallied from the simulator's
+  distinct outcomes (`_Outcomes`, a `bincount` of each shot's outcome
+  index); other measurements get a `(shots, wires)` array built once and
+  go through PennyLane's `process_samples`. Shot vectors are slices of one
+  run.
+- *Without shots*: Pauli-sum `expval`/`var` on Clifford circuits above
+  `propagation_above` (16) qubits, or any circuit above
+  `max_statevector_qubits` (30), by exact Pauli propagation; otherwise the
+  double-precision state vector, with Pauli sums evaluated directly on it
+  (`_pauli_expval`: products `conj(psi_k) psi_(k^x)` once per X pattern,
+  summed over the axes outside the word's Z support, then signs) and
+  everything else through `default.qubit`'s `measure`.
+
+**Why.** Item 1 of Next ("framework layers, the rest") named the PennyLane
+device first: PennyLane is the main framework for variational algorithms
+and quantum machine learning, and its users could not reach any of the
+simulator's backends. It is verifiable end to end today against
+`default.qubit`, `default.mixed` and `default.clifford`. The research for
+this run (searches for 2026 near-Clifford and stabilizer samplers, and for
+PennyLane plugin practice) found no new simulation method that beats what
+the Next list already holds; Clifft, Tsim and arXiv:2508.20252 were already
+recorded.
+
+**Measured** (4-vCPU Xeon VM, `benchmarks/bench_pennylane.py`,
+`results/pennylane.csv`, x86-64-v3 build, best of 3, PennyLane's tape
+handling included, every result checked). Exact VQE energy (Ising H): 20
+qubits 0.321 s against `lightning.qubit` 1.229 s (3.8×) and `default.qubit`
+1.305 s; 24 qubits 6.15 s against 41.2 s (6.7×) and 61.4 s. GHZ
+`qml.counts()` at 10,000 shots: 100 qubits 0.0083 s against
+`default.clifford` 0.1215 s (14.6×); 1000 qubits 0.118 s against 1.539 s
+(13.0×). Clifford+T (24 qubits, 16 T, sampled `<Z>` per wire): 0.0398 s,
+against Lightning's exact 9.18 s and `default.qubit`'s sampled 75.5 s.
+Noisy Clifford+T (10 qubits, 4 T, p = 0.001): 0.0128 s against
+`default.mixed`'s exact 23.8 s. Weaknesses: a 12-qubit, 72-parameter
+gradient takes 0.549 s by parameter shift against Lightning's adjoint
+0.0082 s (67× slower) and `default.qubit`'s backprop 0.0693 s; exact Clifford
+energies are level with `default.clifford` (0.82× at 100 qubits, 1.05× at
+1000), since PennyLane's tape construction dominates both. Rust core and the
+other Python modules are unchanged (only the version moves), so the
+simulator's own benchmarks cannot have moved.
+
+**Tests.** `python/tests/test_pennylane.py`, 62 tests: 48 gate families
+(native, decomposed, matrices, `GlobalPhase`) and 40 random circuits on
+arbitrary wire labels equal `default.qubit`'s state with phase (≤ 1e-11);
+exact `expval`/`var` of Hamiltonians, `Hermitian`, `probs`, `density_matrix`;
+Pauli propagation on 18 qubits (Clifford, and Clifford with 6 RY + 6 T)
+against the state vector; a 300-qubit GHZ's exact values; sampled values
+within 5σ (Clifford on the stabilizer backend, non-Clifford on the state
+vector); samples, counts, shot vectors, seeds; noise within 5σ of
+`default.mixed` and `PauliError`'s letter order; teleportation by
+`qml.measure`/`qml.cond` (stays on the stabilizer backend); gradients and
+Jacobians equal `default.qubit`'s; broadcasting; `StatePrep`/`BasisState`;
+counts equal PennyLane's own processing. Twelve mutations (phase sign,
+matrix wire order, `PauliError` order, variance formula, depolarizing as X,
+`IsingXX` as `rzz`, propagation constant term, counts bin slicing, and the
+bit order of samples and of counts labels, each in both versions of the
+sampling path) each fail a test.
+Also passes on PennyLane 0.42.3 with NumPy 1.26 (all but the
+device-by-name test, which needs the installed entry point). Full Python
+suite 300 passed (Stim installed, so nothing skipped); `cargo fmt`,
+`clippy -D warnings` and `cargo test --release` pass.
+
+**Learned.** `MeasurementProcess.process_state` assumes the observable's
+diagonalising gates were already applied (the first version returned 0.910
+for an expectation whose value is 0.297); use `default.qubit`'s `measure` or
+evaluate the observable on the state. PennyLane 0.45 decomposes a two- or
+three-qubit `QubitUnitary` (KAK, QSD) unless the stopping condition accepts
+it, which a mutation of the matrix path showed. Profile the PennyLane layer
+first: `CountsMP.process_samples` (a string per shot) was 90% of a GHZ run,
+and `default.qubit`'s Hamiltonian measurement 0.94 of 1.52 s of device time
+in the gradient case.
+
+**Next.** Adjoint differentiation for the device (one forward and one
+backward pass over the state vector, as Lightning; needs the state after
+each gate, so a Rust entry point); mid-circuit measurements as native
+feedback instead of deferral; XOR conditions and Cirq readout confusion
+(the rest of Next item 1).
+
 ## 2026-12-02 — Cirq sampler and converter (0.1.20)
 
 **What.**

@@ -40,7 +40,13 @@ through a `cirq.Sampler` (`qevedo.simulator.cirq`), noise, mid-circuit
 measurements and classical control included: 1.2–4.2× faster than qsim on
 random and Clifford+T circuits of 20–26 qubits and 1.1–3.0× faster than
 Stim's `stimcirq` sampler on GHZ, teleportation and noisy repetition-code
-circuits, all through the same interface. Other circuits too large
+circuits, all through the same interface. PennyLane QNodes run on the device
+`qml.device("qevedo.simulator")` (`qevedo.simulator.pennylane`): exact
+VQE energies 3.8–6.7× faster than `lightning.qubit` at 20–24 qubits,
+GHZ sampling 13–15× faster than `default.clifford`, and Clifford+T and
+noisy circuits that PennyLane's own devices need a full state vector or
+density matrix for; gradients use parameter shift and are much slower
+than Lightning's adjoint method (details below). Other circuits too large
 for a state vector run on a matrix product state backend, exact while the
 entanglement is low and approximate, with a fidelity estimate, beyond: it is
 1.6–14× faster than the faster of Qiskit Aer's and quimb's MPS simulators on
@@ -426,6 +432,38 @@ simulators run them. In the tests, every gate family (and 60 random
 circuits) gives Cirq's final state exactly, global phase included, and 24
 random noisy dynamic circuits match an exact density-matrix evaluation.
 
+### Circuits from PennyLane
+
+`qml.device("qevedo.simulator")` is a PennyLane device: with shots, each
+tape runs on the method `run` picks (stabilizer, near-Clifford, state
+vector, MPS), Pauli noise channels included; without shots, Pauli-sum
+expectation values of large Clifford circuits come from exact Pauli
+propagation and everything else from a double-precision state vector.
+Through `qml.QNode` on a 4-vCPU VM, PennyLane's tape handling included,
+against PennyLane's devices (`benchmarks/bench_pennylane.py`, every result
+checked against an exact reference):
+
+| Case | Qubits | Shots | Qevedo | lightning.qubit 0.45 | default.clifford | default.qubit / default.mixed |
+|---|---|---|---|---|---|---|
+| VQE energy, Ising H | 24 | exact | **6.15 s** | 41.2 s | — | 61.4 s |
+| VQE gradient, 72 parameters | 12 | exact | 0.549 s | **0.0082 s** (adjoint) | — | 0.0693 s (backprop) |
+| GHZ, `qml.counts()` | 1000 | 10,000 | **0.118 s** | — | 1.539 s | — |
+| Clifford energy, depth 10 | 1000 | exact | **0.524 s** | — | 0.553 s | — |
+| Clifford+T, 16 T, `<Z>` per wire | 24 | 10,000 | **0.0398 s** | 9.18 s (exact) | — | 75.5 s |
+| noisy Clifford+T, 4 T | 10 | 10,000 | **0.0128 s** | — | — | 23.8 s (exact, default.mixed) |
+
+All 9 cases are in the [benchmarks README](benchmarks/README.md#pennylane-qnodes-qmldeviceqevedosimulator).
+Weaknesses: gradients use PennyLane's parameter shift, 67× slower than
+Lightning's adjoint differentiation on the 12-qubit case (adjoint is not
+implemented); exact Clifford energies are level with `default.clifford`
+(0.82× at 100 qubits, 1.05× at 1000), since building the tape in
+PennyLane takes most of either device's time. Mid-circuit measurements are
+deferred by PennyLane (extra qubits) rather than run as feedback; noise
+needs shots. In the tests, every gate family and 40 random circuits give
+`default.qubit`'s state exactly, global phase included; exact measurements,
+Pauli propagation, gradients and mid-circuit measurements agree with
+`default.qubit`, and sampled noise with `default.mixed`.
+
 ### Low-entanglement circuits (MPS)
 
 ![MPS benchmark: Qevedo vs Qiskit Aer vs quimb](benchmarks/charts/mps.svg)
@@ -754,6 +792,22 @@ state = final_state_vector(unmeasured)        # as cirq.final_state_vector, with
 with `cirq.Sampler`. See [circuits from Cirq](#circuits-from-cirq) and
 [python/README.md](python/README.md#from-cirq).
 
+### From PennyLane
+
+```bash
+pip install "qevedo-simulator[pennylane]"   # PennyLane 0.42 or later
+```
+
+```python
+import pennylane as qml
+
+dev = qml.device("qevedo.simulator", wires=20)    # registered by the package
+energy = qml.QNode(circuit, dev)                    # exact; qml.set_shots(energy, 1000) to sample
+```
+
+See [circuits from PennyLane](#circuits-from-pennylane) and
+[python/README.md](python/README.md#from-pennylane).
+
 ### From Rust
 
 ```rust
@@ -925,6 +979,9 @@ python3 -m venv .bench-venv
 
 # Cirq circuits through cirq.Sampler, against Cirq, qsim and Stim:
 .bench-venv/bin/python benchmarks/bench_cirq.py          # -> results/cirq.csv
+
+# PennyLane QNodes against PennyLane's devices (pip install pennylane pennylane-lightning stim):
+.bench-venv/bin/python benchmarks/bench_pennylane.py     # -> results/pennylane.csv
 
 # Expectation values against IBM's pauli-prop (pip install pauli-prop):
 .bench-venv/bin/python benchmarks/compare_pauliprop.py /tmp/k.qasm Z62 --atol 1e-5

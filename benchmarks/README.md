@@ -20,6 +20,7 @@ benchmarks/
 │   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.10 vs 0.1.11; `_recheck` 0.1.13 vs 0.1.14 on the binaries that changed, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
+│   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
 │   ├── mps.csv                 matrix product states: Qevedo vs Qiskit Aer vs quimb
 │   ├── nearclifford.csv        Clifford+T circuits: Qevedo vs Qiskit Aer
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
@@ -37,6 +38,7 @@ benchmarks/
 ├── bench_dynamic.py            Qiskit dynamic circuits through backend.run against Aer -> dynamic.csv
 ├── bench_aer_noise.py          Aer noise models through backend.run against Aer -> aer_noise.csv
 ├── bench_cirq.py               Cirq circuits through cirq.Sampler against Cirq, qsim, Stim -> cirq.csv
+├── bench_pennylane.py          PennyLane QNodes against default.qubit, Lightning, default.clifford, default.mixed -> pennylane.csv
 ├── compare_examples.py         the Rust examples of two builds interleaved -> examples_before_after.csv
 ├── compare_mps.py              times Qiskit Aer's and quimb's MPS simulators
 ├── compare_nearclifford.py     times Qiskit Aer's methods on Clifford+T circuits
@@ -298,6 +300,49 @@ Clifford+T case. Not covered: noise channels that are not Pauli channels
 several bits or with non-Pauli bodies; Qevedo rejects them, Cirq's
 simulators run them.
 
+## PennyLane QNodes (`qml.device("qevedo.simulator")`)
+
+`bench_pennylane.py` runs the same QNode on each device through
+`qml.QNode`, so every time includes PennyLane building and preprocessing
+the tape: Qevedo's device (`threads` = 4), `default.qubit`,
+`lightning.qubit` (OpenMP on all 4 vCPUs), `default.clifford` (Stim) and
+`default.mixed`, each where it can run the case (`pennylane_machine` in
+`machine.json`, 2026-12-04), best of 3. Every result is checked (the `check`
+column): exact energies equal Lightning's to 1e-8 and gradients to 1e-7,
+GHZ counts hold only the two GHZ outcomes with 5σ of half the shots each,
+Clifford energies equal `default.clifford`'s to 1e-9, and sampled `<Z>`
+values are within 5σ of the exact ones (Lightning's, or `default.mixed`'s
+for the noisy case).
+
+| Case | Qubits | Shots | Qevedo (method) | default.qubit | lightning.qubit 0.45 | default.clifford | default.mixed | Best other / Qevedo |
+|---|---|---|---|---|---|---|---|---|
+| VQE energy, 4 layers, Ising H (39 terms) | 20 | exact | 0.321 s (state vector) | 1.305 s | 1.229 s | — | — | 3.8× |
+| VQE energy, 4 layers, Ising H (47 terms) | 24 | exact | 6.15 s (state vector) | 61.4 s | 41.2 s | — | — | 6.7× |
+| VQE gradient, 3 layers (72 parameters) | 12 | exact | 0.549 s (parameter shift) | 0.0693 s (backprop) | 0.0082 s (adjoint) | — | — | **0.015×** |
+| GHZ, `qml.counts()` | 100 | 10,000 | 0.0083 s (stabilizer) | — | — | 0.1215 s | — | 14.6× |
+| GHZ, `qml.counts()` | 1000 | 10,000 | 0.118 s (stabilizer) | — | — | 1.539 s | — | 13.0× |
+| Clifford energy, depth 10, Ising H | 100 | exact | 0.0397 s (Pauli propagation) | — | — | 0.0327 s | — | **0.82×** |
+| Clifford energy, depth 10, Ising H | 1000 | exact | 0.524 s (Pauli propagation) | — | — | 0.553 s | — | 1.05× |
+| Clifford+T, 400 gates, 16 T, `<Z>` per wire | 24 | 10,000 | 0.0398 s (near-Clifford) | 75.5 s | 9.18 s (exact) | — | — | 231× |
+| noisy Clifford+T, 4 T, p = 0.001, `<Z>` per wire | 10 | 10,000 | 0.0128 s (near-Clifford) | — | — | — | 23.8 s (exact) | 1860× |
+
+Weaknesses, plainly: **gradients** use PennyLane's parameter shift (two
+circuits per parameter, each with PennyLane's per-tape overhead), so a
+12-qubit gradient is 67× slower than Lightning's adjoint method and 8×
+slower than `default.qubit`'s backprop; adjoint differentiation is not
+implemented. **Exact Clifford energies** are level with `default.clifford`
+(0.82× at 100 qubits, 1.05× at 1000): PennyLane's construction of the
+tape (20,000 operations at 1000 qubits) takes most of either device's time
+(0.86 of 1.39 s under cProfile). In the Clifford+T and noisy rows, Lightning
+and `default.mixed` compute the exact values (the reference, no sampling)
+and `default.qubit` samples; Qevedo samples. The cases: *VQE*, RY and RZ on
+every wire then a CNOT ladder, per layer, and the transverse-field Ising
+Hamiltonian `Σ Z_i Z_(i+1) + 0.7 Σ X_i`; *Clifford energy*, layers of
+random H, S, X or Y on every wire and CNOT or CZ on random pairs;
+*Clifford+T*, an H layer then 400 random H, S, CNOT and T gates (16 T);
+*noisy*, 100 such gates (4 T) with `qml.DepolarizingChannel(0.001)` on every
+qubit each gate touches.
+
 ## Before and after a change (Rust examples)
 
 `compare_examples.py` runs the benchmark examples (`bench`, `shots`,
@@ -457,6 +502,9 @@ python benchmarks/bench_aer_noise.py
 # Cirq circuits through cirq.Sampler, against Cirq, qsim and Stim
 # (pip install cirq-core qsimcirq stimcirq).
 python benchmarks/bench_cirq.py
+# PennyLane QNodes against PennyLane's devices
+# (pip install pennylane pennylane-lightning stim).
+python benchmarks/bench_pennylane.py
 
 # Two builds of the package, interleaved (each venv has one build installed).
 .bench-venv/bin/python benchmarks/compare_builds.py --before /venv-old/bin/python --after /venv-new/bin/python

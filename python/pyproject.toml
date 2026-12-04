@@ -9,7 +9,7 @@ description = "The Qevedo simulator, a fast quantum circuit simulator: AVX2 stat
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-keywords = ["quantum", "simulator", "quantum-computing", "statevector", "stabilizer", "qiskit", "cirq"]
+keywords = ["quantum", "simulator", "quantum-computing", "statevector", "stabilizer", "qiskit", "cirq", "pennylane"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
@@ -20,7 +20,11 @@ classifiers = [
 numpy = ["numpy>=1.24"]
 qiskit = ["qiskit>=2.0", "numpy>=1.24"]
 cirq = ["cirq-core>=1.4", "numpy>=1.24"]
-test = ["pytest>=7", "numpy>=1.24", "qiskit>=2.0", "qiskit-aer>=0.17", "cirq-core>=1.4"]
+pennylane = ["pennylane>=0.42", "numpy>=1.24"]
+test = ["pytest>=7", "numpy>=1.24", "qiskit>=2.0", "qiskit-aer>=0.17", "cirq-core>=1.4", "pennylane>=0.42"]
+
+[project.entry-points."pennylane.plugins"]
+"qevedo.simulator" = "qevedo.simulator.pennylane:QevedoDevice"
 
 [project.urls]
 Homepage = "https://github.com/qevedo/qevedo-simulator"
