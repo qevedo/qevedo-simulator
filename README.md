@@ -42,11 +42,11 @@ random and Clifford+T circuits of 20–26 qubits and 1.1–3.0× faster than
 Stim's `stimcirq` sampler on GHZ, teleportation and noisy repetition-code
 circuits, all through the same interface. PennyLane QNodes run on the device
 `qml.device("qevedo.simulator")` (`qevedo.simulator.pennylane`): exact
-VQE energies 3.8–6.7× faster than `lightning.qubit` at 20–24 qubits,
-GHZ sampling 13–15× faster than `default.clifford`, and Clifford+T and
-noisy circuits that PennyLane's own devices need a full state vector or
-density matrix for; gradients use parameter shift and are much slower
-than Lightning's adjoint method (details below). Other circuits too large
+VQE energies 24–37× faster than `lightning.qubit` at 20–24 qubits,
+gradients by adjoint differentiation level with Lightning's at 12 qubits
+and 3.5× faster at 20, GHZ sampling 10–12× faster than `default.clifford`,
+and Clifford+T and noisy circuits that PennyLane's own devices need a full
+state vector or density matrix for (details below). Other circuits too large
 for a state vector run on a matrix product state backend, exact while the
 entanglement is low and approximate, with a fidelity estimate, beyond: it is
 1.6–14× faster than the faster of Qiskit Aer's and quimb's MPS simulators on
@@ -438,31 +438,40 @@ random noisy dynamic circuits match an exact density-matrix evaluation.
 tape runs on the method `run` picks (stabilizer, near-Clifford, state
 vector, MPS), Pauli noise channels included; without shots, Pauli-sum
 expectation values of large Clifford circuits come from exact Pauli
-propagation and everything else from a double-precision state vector.
-Through `qml.QNode` on a 4-vCPU VM, PennyLane's tape handling included,
+propagation, expectation values of smaller circuits from a Rust pass over
+a double-precision state vector, and everything else from that state
+vector in NumPy. Gradients of exact expectation values come from adjoint
+differentiation (Jones & Gacon, arXiv:2009.02823) in Rust: one forward and
+one backward pass give every derivative (`qevedo.simulator.gradient` from
+Python). Through `qml.QNode` on a 4-vCPU VM, PennyLane's tape handling included,
 against PennyLane's devices (`benchmarks/bench_pennylane.py`, every result
 checked against an exact reference):
 
 | Case | Qubits | Shots | Qevedo | lightning.qubit 0.45 | default.clifford | default.qubit / default.mixed |
 |---|---|---|---|---|---|---|
-| VQE energy, Ising H | 24 | exact | **6.15 s** | 41.2 s | — | 61.4 s |
-| VQE gradient, 72 parameters | 12 | exact | 0.549 s | **0.0082 s** (adjoint) | — | 0.0693 s (backprop) |
-| GHZ, `qml.counts()` | 1000 | 10,000 | **0.118 s** | — | 1.539 s | — |
-| Clifford energy, depth 10 | 1000 | exact | **0.524 s** | — | 0.553 s | — |
-| Clifford+T, 16 T, `<Z>` per wire | 24 | 10,000 | **0.0398 s** | 9.18 s (exact) | — | 75.5 s |
-| noisy Clifford+T, 4 T | 10 | 10,000 | **0.0128 s** | — | — | 23.8 s (exact, default.mixed) |
+| VQE energy, Ising H | 24 | exact | **1.06 s** | 38.9 s | — | 62.2 s |
+| VQE gradient, 72 parameters | 12 | exact | 0.0106 s (adjoint) | **0.0102 s** (adjoint) | — | 0.0656 s (backprop) |
+| VQE gradient, 160 parameters | 20 | exact | **0.430 s** (adjoint) | 1.489 s (adjoint) | — | 9.29 s (backprop) |
+| GHZ, `qml.counts()` | 1000 | 10,000 | **0.109 s** | — | 1.049 s | — |
+| Clifford energy, depth 10 | 1000 | exact | **0.325 s** | — | 0.380 s | — |
+| Clifford+T, 16 T, `<Z>` per wire | 24 | 10,000 | **0.0345 s** | 8.29 s (exact) | — | 65.8 s |
+| noisy Clifford+T, 4 T | 10 | 10,000 | **0.0120 s** | — | — | 22.9 s (exact, default.mixed) |
 
-All 9 cases are in the [benchmarks README](benchmarks/README.md#pennylane-qnodes-qmldeviceqevedosimulator).
-Weaknesses: gradients use PennyLane's parameter shift, 67× slower than
-Lightning's adjoint differentiation on the 12-qubit case (adjoint is not
-implemented); exact Clifford energies are level with `default.clifford`
-(0.82× at 100 qubits, 1.05× at 1000), since building the tape in
-PennyLane takes most of either device's time. Mid-circuit measurements are
-deferred by PennyLane (extra qubits) rather than run as feedback; noise
-needs shots. In the tests, every gate family and 40 random circuits give
-`default.qubit`'s state exactly, global phase included; exact measurements,
-Pauli propagation, gradients and mid-circuit measurements agree with
-`default.qubit`, and sampled noise with `default.mixed`.
+All 10 cases are in the [benchmarks README](benchmarks/README.md#pennylane-qnodes-qmldeviceqevedosimulator).
+Weaknesses: at 12 qubits gradients are level with Lightning's adjoint
+(1.04× slower), since PennyLane's tape handling dominates both and the
+device computes derivatives in a second call after the forward run (a QNode
+with `grad_on_execution=True` gets both from one call, which makes plain
+evaluations with trainable parameters slower); `qml.var`, `qml.probs` and
+`qml.state` are differentiated by parameter shift. Exact Clifford energies
+are level with `default.clifford` (0.92× at 100 qubits, 1.17× at 1000),
+since building the tape in PennyLane takes most of either device's time.
+Mid-circuit measurements are deferred by PennyLane (extra qubits) rather
+than run as feedback; noise needs shots. In the tests, every gate family
+and 40 random circuits give `default.qubit`'s state exactly, global phase
+included; exact measurements, Pauli propagation, gradients (every
+parameterized gate family, against backprop) and mid-circuit measurements
+agree with `default.qubit`, and sampled noise with `default.mixed`.
 
 ### Low-entanglement circuits (MPS)
 
@@ -1016,7 +1025,8 @@ off). `QVD_PLACEMENT=pcores|pthreads|allcores|all` selects the threads.
    `BackendV2`, `SamplerV2` and `EstimatorV2`, dynamic circuits with Pauli
    feed-forward, and Aer noise models of Pauli and readout errors).
 8. ~~Cirq integration~~ (done: `qevedo.simulator.cirq`, a `cirq.Sampler`
-   with noise and classical control); PennyLane is still to do.
+   with noise and classical control) and PennyLane integration (done:
+   `qevedo.simulator.pennylane`, a device with adjoint differentiation).
 
 ## License
 

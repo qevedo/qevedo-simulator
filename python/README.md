@@ -115,6 +115,23 @@ qubits. Simulations release the GIL.
 `<Z62>` of IBM's 127-qubit, 20-step kicked Ising circuit takes 0.25–9.6 s
 at the thresholds in the main README's benchmark.
 
+`gradient` gives exact expectation values of a unitary circuit and their
+derivatives by its gates' parameters, by adjoint differentiation on a
+double-precision state vector (Jones & Gacon, arXiv:2009.02823): every
+derivative from one forward and one backward pass.
+
+```python
+from qevedo.simulator import Circuit, gradient
+
+c = Circuit(2).ry(0.3, 0).cx(0, 1).rz(0.5, 1)
+values, jacobian = gradient(c, ["Z0 Z1", {"X0": 0.5, "Z1": 1.0}])   # shapes (2,), (2, 2)
+values, jacobian = gradient(c, "Z1", parameters=[(0, 0)])          # d<Z1>/d(theta of ry)
+```
+
+`parameters` are `(instruction index, parameter index)` pairs (`u` has
+three: `theta`, `phi`, `lambda`); by default every parameter of every
+`rx`, `ry`, `rz`, `p`, `u`, `cp`, `crx`, `cry`, `crz`, `rzz` and `rxx`.
+
 x86-64 wheels are built for AVX2 + FMA processors (2013–2015 or newer);
 other x86-64 machines can build from source with a Rust toolchain.
 
@@ -257,7 +274,7 @@ def energy(params):
     return qml.expval(qml.Z(0) @ qml.Z(1) + 0.5 * qml.X(2))
 
 energy(qml.numpy.array([0.1, 0.2, 0.3, 0.4], requires_grad=True))   # exact
-qml.grad(energy)(...)                                              # parameter shift
+qml.grad(energy)(...)                                              # adjoint differentiation
 qml.set_shots(energy, 1000)(...)                                   # sampled
 ```
 
@@ -283,9 +300,17 @@ qml.set_shots(energy, 1000)(...)                                   # sampled
   `GlobalPhase`) run as it, `QubitUnitary` on two to four wires as its
   matrix, everything else through PennyLane's decompositions. Mid-circuit
   measurements, `qml.cond` and resets are deferred by PennyLane, which keeps
-  Pauli corrections Clifford. Gradients use parameter shift (adjoint
-  differentiation is not implemented, so gradients of small circuits are
-  slower than on `lightning.qubit`).
+  Pauli corrections Clifford.
+- Gradients of exact expectation values (Pauli sums, and observables such
+  as `Hadamard` or `Hermitian` on up to four wires) use adjoint
+  differentiation in Rust: one forward and one backward pass over the state
+  give every derivative, where parameter shift runs the circuit twice per
+  parameter. `diff_method="best"` (the default) and `"adjoint"` pick it;
+  circuits with shots, `qml.var`, `qml.probs` or `qml.state`, or more than
+  `max_statevector_qubits` qubits fall back to parameter shift under
+  `"best"`. Derivatives are computed after the forward run;
+  `qml.QNode(..., grad_on_execution=True)` gets values and derivatives from
+  one call (faster gradients of small circuits, slower plain evaluations).
 - Options: `seed`, `method`, `precision`, `max_bond_dimension`,
   `truncation_threshold`, `threads`, `propagation_above`,
   `max_statevector_qubits`, `min_abs_coefficient`, `max_terms`.

@@ -7,6 +7,96 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-06 — Adjoint differentiation (0.1.22)
+
+**What.** A new Rust module, `src/adjoint.rs` (`qvd::adjoint::gradient`):
+exact expectation values of Pauli-sum observables on a unitary circuit and
+their derivatives by any chosen gate parameters, by the adjoint method of
+Jones & Gacon (arXiv:2009.02823) on a double-precision state vector.
+
+- *Passes*: a fused forward pass (not cache-blocked, so every state keeps
+  the identity layout); `lambda = O psi` per observable, gathered block by
+  block (output lane `j` of block `b` reads lane `j ^ (x & 3)` of block
+  `b ^ (x >> 2)`, signs split into a block part and a per-string lane
+  table); a backward walk applying `U_i†` to psi and to each lambda, stopping
+  at the first requested gate.
+- *Derivatives*: `dM/dt = w (M(t+s) - M(t-s)) / 2`, `s = pi/(2w)`, with the
+  parameter's frequency `w` (1/2 for rotation angles and `U`'s theta, 1 for
+  phases): exact for every native gate, controlled blocks cancel to zero.
+  Each derivative is `2 Re <lambda| D |psi>` in one read of both states,
+  over `D`'s non-zero entries, with the four lanes of a block as the inner
+  loop when every gate qubit is a block bit.
+- *Python*: `qevedo.simulator.gradient(circuit, observables, parameters)`
+  (binding `adjoint_gradient` in `python/src/lib.rs`).
+- *PennyLane device*: `diff_method="adjoint"` and `"best"` (the default)
+  use it for exact expectation values of observables with a Pauli form, and
+  of observables on up to four wires decomposed from their matrix
+  (`Hadamard`, `Hermitian`); shots, `qml.var`/`probs`/`state` and circuits
+  above `max_statevector_qubits` fall back to parameter shift under
+  `"best"`. Trainable operations without a native generator are decomposed
+  first (PennyLane carries the chain rule); trainable observable parameters
+  warn and get zero columns, as on Lightning. Derivatives are computed after
+  the forward run (`grad_on_execution=False` by default). Tapes of exact
+  expectation values now take their values from the same Rust pass without
+  parameters instead of a state returned to NumPy.
+
+**Why.** Item 1 of Next: gradients were the device's measured weakness
+(67× slower than Lightning's adjoint, by parameter shift with PennyLane's
+per-tape overhead), and VQE/QML users differentiate in every step. The
+method is published, exact and verifiable end to end today against
+`default.qubit`'s backprop and finite differences. Research this run (one
+search on gradient simulation, one to confirm the citation) found GPU
+batched-adjoint work (arXiv:2603.02804, 2611.28571) and adjoint-style
+Pauli propagation (arXiv:2610.17755), recorded under Considered.
+
+**Measured** (4-vCPU Xeon VM, `benchmarks/bench_pennylane.py`,
+`results/pennylane.csv`, x86-64-v3 build, best of 3, PennyLane's tape
+handling included, every result checked). Gradient, 12 qubits, 72
+parameters: 0.549 s (0.1.21, parameter shift) → 0.0106 s, against
+Lightning's adjoint 0.0102 s (0.96×) and `default.qubit`'s backprop
+0.0656 s. New case, 20 qubits, 160 parameters: 0.430 s against Lightning
+1.489 s (3.5×) and backprop 9.29 s. Exact VQE energy: 20 qubits 0.0759 s
+against Lightning 1.80 s (23.7×; was 3.8×), 24 qubits 1.06 s against 38.9 s
+(36.6×; was 6.7×). Other rows unchanged in method (GHZ 9.6-12.4×, Clifford
+energies 0.92× / 1.17×, Clifford+T 240×, noisy 1911×). Paired old/new device
+module in one process, 20 alternating rounds: VQE energy 20 qubits 0.193,
+Clifford energy 1000 qubits 0.787, GHZ 1000 qubits 1.013. Rust examples:
+`stabilizer`, `pauliprop`, `bandwidth` `.text` byte-identical; the other
+eight binaries' inlining moved (`kernels::Layout::new` out of line), so
+`compare_examples.py` ran 9 rounds: medians 0.857-1.016.
+
+**Tests.** `tests/adjoint.rs` (6): derivative matrices against finite
+differences; 40 random circuits (every parameterized gate, CX, CH, CCX,
+dense unitaries, barriers; up to three random Pauli sums) against central
+differences of the reference simulator (values 1e-12, derivatives 1e-7);
+15 qubits; one and two qubits; repeated, reordered and empty parameter
+lists; errors. Python: every parameterized gate family (native and
+decomposed: `Rot`, `U2`, `CRot`, `IsingYY`, `PSWAP`, `MultiRZ`, excitations
+...) on arbitrary wire labels with a Hamiltonian, `Hadamard` and `Hermitian`
+against backprop, also with `grad_on_execution=True`; random circuits with
+1 or 3 measurements and 1 or 4 parameters, including the raw Jacobian
+nesting against `default.qubit`'s `compute_derivatives`; fallbacks (`probs`,
+`var`, shots, too many qubits); trainable observables and `GlobalPhase`;
+trainable matrices; 16 qubits against parameter shift;
+`qevedo.simulator.gradient` against finite differences. Six mutations of
+the Rust module and eleven of the device each fail a test. Full suites:
+`cargo test --release` and 328 Python tests pass; `cargo fmt`, `clippy -D
+warnings` clean. PennyLane 0.42.3 / NumPy 1.26: three failures, none in the
+device (entry point; `default.qubit` 0.42's backprop reference), and the
+device's Jacobian equals finite differences there to 1.5e-10.
+
+**Learned.** Time plain evaluations after touching gradients:
+`grad_on_execution=True` (Lightning's default) made every forward call with
+trainable parameters run the adjoint pass (20-qubit energy 0.32 s against
+0.076 s). The forward path, not the adjoint, was the slow part: 0.30 s of
+NumPy for a 20-qubit Ising energy that Rust computes in 0.066 s. A test
+through `qml.math.hstack([f(x)])` compared two zero Jacobians; assert the
+reference is non-zero.
+
+**Next.** Cut the small-gradient overhead (cache the converted circuit
+between `execute` and `compute_derivatives`, or `compute_vjp`); mid-circuit
+measurements on the device as native feedback; thermal relaxation.
+
 ## 2026-12-04 — PennyLane device (0.1.21)
 
 **What.** A new module, `python/python/qevedo/simulator/pennylane.py`: a

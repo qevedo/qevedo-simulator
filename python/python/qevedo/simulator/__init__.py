@@ -48,6 +48,7 @@ from qevedo.simulator._native import (  # noqa: E402
     ExpectationResult,
     RunResult,
     __version__,
+    adjoint_gradient as _adjoint_gradient,
     choose_backend as _choose_backend,
     circuit_from_stim as _circuit_from_stim,
     expectation as _expectation,
@@ -69,6 +70,7 @@ __all__ = [
     "from_stim",
     "statevector",
     "expectation",
+    "gradient",
     "choose_backend",
     "uses_avx2",
     "__version__",
@@ -344,6 +346,59 @@ def expectation(
         max_terms=max_terms,
         threads=threads,
     )
+
+
+def gradient(
+    circuit: Circuit | str,
+    observables,
+    parameters=None,
+    *,
+    threads: int | str | None = None,
+):
+    """Exact expectation values ``<0...0| U† O U |0...0>`` of a unitary
+    circuit and their derivatives by its gates' parameters, by adjoint
+    differentiation (Jones & Gacon, arXiv:2009.02823) on a double-precision
+    state vector.
+
+    ``observables`` is one observable or a list of them, each in any form
+    :func:`expectation` takes (a Pauli string, a ``{string: coefficient}``
+    dict, ``(string, coefficient)`` pairs, a Qiskit ``SparsePauliOp``).
+    ``parameters`` lists ``(instruction index, parameter index)`` pairs
+    (``Circuit.instructions()`` gives the indices; ``u`` has parameters
+    0, 1, 2 for ``theta``, ``phi``, ``lambda``, the other rotations one);
+    ``None`` takes every parameter of every gate, in order.
+
+    Returns ``(values, jacobian)``: NumPy arrays of shape ``(m,)`` and
+    ``(m, p)`` for ``m`` observables and ``p`` parameters (lists without
+    NumPy). One forward and one backward pass over the circuit give every
+    derivative, where parameter shift runs the circuit twice per parameter.
+    """
+    circuit = _circuit(circuit)
+    if isinstance(observables, (str, dict)) or hasattr(observables, "to_list"):
+        observables = [observables]
+    elif observables and isinstance(observables[0], tuple) and isinstance(observables[0][0], str):
+        observables = [observables]  # one observable as (string, coefficient) pairs
+    terms = [_terms(o) for o in observables]
+    if parameters is None:
+        parameters = [
+            (i, k)
+            for i, (name, _, params) in enumerate(circuit.instructions())
+            if name in _DIFFERENTIABLE
+            for k in range(len(params))
+        ]
+    values, jacobian = _adjoint_gradient(
+        circuit, [(int(i), int(k)) for i, k in parameters], terms, threads=threads
+    )
+    try:
+        import numpy as np
+    except ImportError:
+        return values, jacobian
+    return np.array(values), np.array(jacobian, dtype=float).reshape(len(values), len(parameters))
+
+
+# Gates with parameters that gradient() can differentiate, by the names
+# Circuit.instructions() gives.
+_DIFFERENTIABLE = {"rx", "ry", "rz", "p", "u1", "u", "u3", "cp", "cu1", "crx", "cry", "crz", "rzz", "rxx"}
 
 
 def choose_backend(

@@ -385,3 +385,258 @@ def test_counts_equal_pennylanes_own_processing():
             assert list(ours) == list(theirs) and ours == theirs
     for mp in [qml.counts(all_outcomes=True), qml.counts(qml.Z(1))]:
         assert not _plain_counts(mp)
+
+
+# -- adjoint differentiation -------------------------------------------------
+
+PARAMETERIZED = [g for g in GATES if g[2] > 0]
+
+
+def _adjoint_and_backprop(qfunc, wires, diff_method="adjoint"):
+    dev = QevedoDevice(wires=wires)
+    ours = qml.QNode(qfunc, dev, diff_method=diff_method)
+    ref = qml.QNode(qfunc, qml.device("default.qubit", wires=wires), diff_method="backprop")
+    return dev, ours, ref
+
+
+@pytest.mark.parametrize("index", range(len(PARAMETERIZED)))
+def test_adjoint_every_parameterized_gate_matches_backprop(index):
+    # Native gates are differentiated in Rust, the rest (Rot, U2, CRot,
+    # IsingYY, PSWAP, MultiRZ, excitations, ...) through PennyLane's
+    # decompositions; the observable mixes Pauli words with a Hadamard and a
+    # Hermitian matrix, which the device decomposes into Pauli strings.
+    gate, arity, nparams = PARAMETERIZED[index]
+    wires = ["a", 1, "c", 3]
+    rng = np.random.default_rng(index)
+    herm = _haar(4, index) + _haar(4, index).conj().T
+    first = rng.uniform(-np.pi, np.pi, (4, 3))
+
+    def circuit(x):
+        for w, angles in zip(wires, first):
+            qml.Rot(*angles, wires=w)
+        gate(*x, wires=wires[:arity] if arity > 1 else wires[0])
+        qml.CNOT([wires[0], wires[2]])
+        gate(*(2 * x), wires=wires[-arity:] if arity > 1 else wires[3])
+        return (
+            qml.expval(0.4 * qml.X("a") @ qml.Y(1) - 1.3 * qml.Z("c") + 0.2),
+            qml.expval(qml.Hadamard(3)),
+            qml.expval(qml.Hermitian(herm, wires=[1, "c"])),
+        )
+
+    x = qml.numpy.array(rng.uniform(-np.pi, np.pi, nparams), requires_grad=True)
+    dev, ours, ref = _adjoint_and_backprop(circuit, wires)
+
+    def stacked(f):
+        return lambda x: qml.math.stack(f(x))
+
+    expected = qml.jacobian(stacked(ref))(x)
+    assert np.abs(expected).max() > 1e-3
+    np.testing.assert_allclose(qml.jacobian(stacked(ours))(x), expected, atol=1e-10)
+    assert dev.last_methods == ["statevector", "adjoint"]
+    np.testing.assert_allclose(qml.math.stack(ours(x)), qml.math.stack(ref(x)), atol=1e-12)
+    # Values and derivatives from one adjoint call when the QNode asks.
+    dev = QevedoDevice(wires=wires)
+    once = qml.QNode(circuit, dev, diff_method="adjoint", grad_on_execution=True)
+    np.testing.assert_allclose(qml.jacobian(stacked(once))(x), expected, atol=1e-10)
+    assert dev.last_methods == ["adjoint"]
+    np.testing.assert_allclose(qml.math.stack(once(x)), qml.math.stack(ref(x)), atol=1e-12)
+    assert dev.last_methods == ["adjoint"]
+
+
+def test_adjoint_random_circuits_and_result_shapes():
+    rng = np.random.default_rng(3)
+    wires = [5, "x", 0, "q", 2]
+    H = qml.Hamiltonian(rng.normal(size=4), [qml.Z(5) @ qml.Z("x"), qml.X(0), qml.Y("q") @ qml.X(2), qml.Z(2)])
+
+    for case in range(12):
+        layers = rng.uniform(-np.pi, np.pi, (3, 5, 2))
+        pairs = [tuple(rng.choice(len(wires), 2, replace=False)) for _ in range(6)]
+        nparams = [1, 1, 4, 4][case % 4]
+        nmeas = [1, 3, 1, 3][case % 4]
+
+        def circuit(x):
+            for layer in range(3):
+                for i, w in enumerate(wires):
+                    qml.RY(layers[layer, i, 0] + x[(i + layer) % nparams], w)
+                    qml.RZ(layers[layer, i, 1] * x[i % nparams], w)
+                for a, b in pairs[2 * layer : 2 * layer + 2]:
+                    qml.CRX(x[(a + b) % nparams], [wires[a], wires[b]])
+                    qml.CNOT([wires[a], wires[b]])
+            if nmeas == 1:
+                return qml.expval(H)
+            return qml.expval(H), qml.expval(qml.Z("q")), qml.expval(qml.X(5) @ qml.Hadamard(0))
+
+        x = qml.numpy.array(rng.uniform(-1, 1, nparams), requires_grad=True)
+        dev, ours, ref = _adjoint_and_backprop(circuit, wires, diff_method="best")
+        def flat(f):
+            def g(x):
+                r = f(x)
+                return qml.math.stack(r) if isinstance(r, tuple) else r
+
+            return g
+
+        ours_jac = qml.jacobian(flat(ours))(x)
+        ref_jac = qml.jacobian(flat(ref))(x)
+        assert np.abs(ref_jac).max() > 0.01
+        np.testing.assert_allclose(ours_jac, ref_jac, atol=1e-10)
+        assert dev.last_methods[-1] == "adjoint"
+        tape = qml.workflow.construct_tape(ours)(x)
+        config = dev.setup_execution_config(qml.devices.ExecutionConfig(gradient_method="best"), tape)
+        program = dev.preprocess_transforms(config)
+        tapes, _ = program([tape])
+        tapes = [t.copy() for t in tapes]
+        for t in tapes:
+            t.trainable_params = list(range(len(t.get_parameters(trainable_only=False, operations_only=True))))
+        dq = qml.device("default.qubit")
+        mine = dev.compute_derivatives(tapes, config)
+        theirs = dq.compute_derivatives(tapes, qml.devices.ExecutionConfig(gradient_method="adjoint"))
+        assert type(mine[0]) is type(theirs[0])
+        assert np.shape(mine[0]) == np.shape(theirs[0])
+        np.testing.assert_allclose(np.array(mine[0], dtype=float), np.array(theirs[0], dtype=float), atol=1e-10)
+
+
+def test_adjoint_values_equal_the_forward_values():
+    wires = 6
+    rng = np.random.default_rng(8)
+
+    def circuit(x):
+        _layered(range(wires), rng=np.random.default_rng(1))
+        for w in range(wires):
+            qml.RX(x[w], w)
+        return qml.expval(sum(qml.Z(w) @ qml.Z((w + 1) % wires) for w in range(wires)))
+
+    x = rng.uniform(-np.pi, np.pi, wires)
+    dev = QevedoDevice(wires=wires)
+    tape = qml.workflow.construct_tape(qml.QNode(circuit, dev))(x)
+    tape.trainable_params = list(range(wires))
+    (value,), (jac,) = dev.execute_and_compute_derivatives([tape])
+    assert value == pytest.approx(dev.execute([tape])[0], abs=1e-12)
+    assert len(jac) == wires
+
+
+def test_best_falls_back_to_parameter_shift():
+    wires = [0, 1]
+
+    def probs(x):
+        qml.RX(x[0], 0)
+        qml.CRY(x[1], [0, 1])
+        return qml.probs(wires=[0, 1])
+
+    def variance(x):
+        qml.RX(x[0], 0)
+        qml.CRY(x[1], [0, 1])
+        return qml.var(qml.Z(1))
+
+    x = qml.numpy.array([0.4, -0.9], requires_grad=True)
+    for qfunc in (probs, variance):
+        dev, ours, ref = _adjoint_and_backprop(qfunc, wires, diff_method="best")
+        np.testing.assert_allclose(qml.jacobian(ours)(x), qml.jacobian(ref)(x), atol=1e-10)
+        assert "adjoint" not in dev.last_methods
+        # Explicit adjoint refuses these measurements.
+        with pytest.raises((qml.exceptions.QuantumFunctionError, qml.exceptions.DeviceError)):
+            qml.jacobian(qml.QNode(qfunc, QevedoDevice(wires=wires), diff_method="adjoint"))(x)
+
+    # Shots: parameter shift on samples.
+    dev = QevedoDevice(wires=wires, seed=3)
+
+    def energy(x):
+        qml.RX(x[0], 0)
+        qml.CRY(x[1], [0, 1])
+        return qml.expval(qml.Z(0) @ qml.Z(1))
+
+    sampled = qml.set_shots(qml.QNode(energy, dev, diff_method="best"), 20000)
+    exact = qml.QNode(energy, qml.device("default.qubit", wires=wires))
+    np.testing.assert_allclose(qml.grad(sampled)(x), qml.grad(exact)(x), atol=0.05)
+    assert "adjoint" not in dev.last_methods
+    assert not dev.supports_derivatives(
+        qml.devices.ExecutionConfig(gradient_method="adjoint"),
+        qml.tape.QuantumScript([qml.RX(0.1, 0)], [qml.expval(qml.Z(0))], shots=10),
+    )
+    # Too many qubits for a state vector.
+    small = QevedoDevice(wires=3, max_statevector_qubits=2)
+    assert not small.supports_derivatives(qml.devices.ExecutionConfig(gradient_method="adjoint"))
+
+
+def test_adjoint_trainable_observables_and_global_phase():
+    # Observable parameters are not differentiated by PennyLane's adjoint
+    # rule: a warning and zero columns, as on Lightning; the circuit's
+    # derivative is still exact. GlobalPhase changes no expectation value.
+    dev = QevedoDevice(wires=2)
+
+    @qml.qnode(dev, diff_method="adjoint")
+    def f(x, c):
+        qml.RX(x, 0)
+        qml.GlobalPhase(x, wires=0)
+        qml.CNOT([0, 1])
+        return qml.expval(qml.Hamiltonian(c, [qml.Z(0), qml.X(1)]))
+
+    x = qml.numpy.array(0.4, requires_grad=True)
+    c = qml.numpy.array([0.5, 0.2], requires_grad=True)
+    with pytest.warns(UserWarning, match="not supported with the adjoint"):
+        dx, dc = qml.grad(f)(x, c)
+    assert dx == pytest.approx(-0.5 * np.sin(0.4), abs=1e-12)
+    np.testing.assert_array_equal(dc, [0.0, 0.0])
+
+    @qml.qnode(dev, diff_method="adjoint")
+    def g(x):
+        qml.RY(x, 0)
+        qml.GlobalPhase(3 * x, wires=0)
+        return qml.expval(qml.Identity(0)), qml.expval(qml.Z(0))
+
+    np.testing.assert_allclose(qml.jacobian(lambda x: qml.math.stack(g(x)))(x), [0.0, -np.sin(0.4)], atol=1e-12)
+
+
+def test_adjoint_large_register_matches_lightning_formula():
+    # 16 qubits: many blocks and parallel chunks in the Rust passes; checked
+    # against parameter shift on the same device (exact state vector).
+    n = 16
+    wires = list(range(n))
+    H = qml.Hamiltonian([1.0] * (n - 1) + [0.7] * n, [qml.Z(a) @ qml.Z(a + 1) for a in range(n - 1)] + [qml.X(a) for a in range(n)])
+    rng = np.random.default_rng(16)
+
+    def circuit(p):
+        for w in wires:
+            qml.RY(p[w, 0], w)
+            qml.RZ(p[w, 1], w)
+        for a in range(n - 1):
+            qml.CNOT([a, a + 1])
+        for w in wires:
+            qml.RX(p[w, 0] * 0.5, w)
+        return qml.expval(H)
+
+    p = qml.numpy.array(rng.uniform(-np.pi, np.pi, (n, 2)), requires_grad=True)
+    adjoint = qml.grad(qml.QNode(circuit, QevedoDevice(wires=n), diff_method="adjoint"))(p)
+    shift = qml.grad(qml.QNode(circuit, QevedoDevice(wires=n), diff_method="parameter-shift"))(p)
+    np.testing.assert_allclose(adjoint, shift, atol=1e-10)
+
+
+def test_adjoint_decomposes_trainable_matrices():
+    # A trainable QubitUnitary has no generator: it is decomposed into
+    # rotations before the adjoint pass, and PennyLane carries the
+    # derivative through the decomposition.
+    def circuit(x):
+        qml.Hadamard(0)
+        qml.RY(0.3, 1)
+        qml.CNOT([0, 1])
+        qml.QubitUnitary(qml.RX.compute_matrix(x[0]) @ qml.RZ.compute_matrix(x[1]), wires=[1])
+        return qml.expval(qml.X(0) @ qml.Y(1) + qml.Z(1))
+
+    x = qml.numpy.array([0.7, -0.4], requires_grad=True)
+    dev, ours, ref = _adjoint_and_backprop(circuit, [0, 1])
+    np.testing.assert_allclose(qml.grad(ours)(x), qml.grad(ref)(x), atol=1e-10)
+    assert dev.last_methods[-1] == "adjoint"
+
+    # A trainable two-wire QubitUnitary goes through PennyLane's KAK
+    # decomposition, whose derivative is nan at this point on default.qubit's
+    # and Lightning's adjoint too; the device must give the same, not refuse.
+    def two_wire(x):
+        qml.Hadamard(0)
+        qml.RY(0.3, 1)
+        qml.QubitUnitary(qml.IsingXY.compute_matrix(x[0]), wires=[0, 1])
+        qml.RX(x[1], 1)
+        return qml.expval(qml.X(0) @ qml.Y(1) + qml.Z(1))
+
+    with np.errstate(all="ignore"):
+        ours = qml.grad(qml.QNode(two_wire, QevedoDevice(wires=2), diff_method="adjoint"))(x)
+        ref = qml.grad(qml.QNode(two_wire, qml.device("default.qubit", wires=2), diff_method="adjoint"))(x)
+    np.testing.assert_allclose(ours, ref, atol=1e-10, equal_nan=True)

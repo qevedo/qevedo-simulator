@@ -5,6 +5,7 @@
 //! machine's memory bandwidth, and gate fusion merges up to four-qubit
 //! groups of gates into one pass over memory.
 
+pub mod adjoint;
 pub mod blocking;
 pub mod circuit;
 pub mod fusion;

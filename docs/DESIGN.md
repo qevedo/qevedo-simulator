@@ -1002,7 +1002,70 @@ total adds its Clifford preprocessing and evolving the final strings
 through that Clifford in Qiskit, which dominates when millions of strings
 remain (79 of its 87 s at 5 steps, θ_h = 1.2).
 
-## 11. Not done yet
+## 11. Adjoint differentiation (`adjoint.rs`)
+
+`qvd::adjoint::gradient` returns the exact expectation values
+`<0| U† O_m U |0>` of a unitary circuit for Pauli-sum observables `O_m`,
+and their derivatives by any chosen gate parameters, by the adjoint method
+of Jones & Gacon ("Efficient calculation of gradients in classical
+simulations of variational quantum algorithms", arXiv:2009.02823), on a
+double-precision state vector. PennyLane's device uses it for
+`diff_method="adjoint"` and `"best"`; Python reaches it as
+`qevedo.simulator.gradient`.
+
+With `psi_i = U_i ... U_1 |0>` and `lambda_i = U_(i+1)† ... U_N† O psi_N`, a
+parameter `t` of gate `i` has `df/dt = 2 Re <lambda_i| dU_i/dt |psi_(i-1)>`.
+One forward pass gives `psi_N`, one gather per Pauli string gives
+`lambda_N = O psi_N` (and the value `<psi_N|lambda_N>` for free), and a
+backward walk applies `U_i†` to `psi` and to each `lambda`, taking each
+requested derivative on the way and stopping at the first requested gate.
+The cost is about three circuit passes for every derivative, against two
+circuit runs per parameter by parameter shift; memory is two states plus one
+per observable.
+
+- **Derivative matrices.** Every parameter of the native gates enters its
+  matrix at a single frequency `w` (rotation angles and `U`'s θ as
+  half-angles, `w = 1/2`; the phases of `P`, `CP` and `U`'s φ, λ as `e^{it}`,
+  `w = 1`), so `dM/dt = w (M(t + s) - M(t - s)) / 2` with `s = π/(2w)`,
+  exact entry by entry. A controlled gate's identity block cancels to zero,
+  as it must; no gate needs its own derivative code.
+- **One pass per derivative.** Copying `psi`, applying the derivative and
+  taking the inner product moves six state-sized buffers; the derivative is
+  instead taken as `2 Re <lambda| D |psi>` in one read of both states, over
+  `D`'s non-zero entries only (a controlled gate's derivative is half zero,
+  a Z rotation's diagonal). When every gate qubit is a block bit (qubit ≥ 2
+  in double precision) the four lanes of a block are the inner,
+  vectorisable loop; gates on qubits 0 and 1 use a scalar loop.
+- **Observable.** `O psi` is built block by block: for a string
+  `i^(#Y) X^x Z^z`, output lane `j` of block `b` reads lane `j ^ (x & 3)` of
+  block `b ^ (x >> 2)`, with the sign split into a block part and a
+  per-string table of lane signs.
+- **Layout.** The forward pass is fused but not cache-blocked, so every
+  state keeps the identity layout and the inner products are plain dot
+  products of the raw buffers (`Re(conj(a) b) = a.re b.re + a.im b.im`).
+
+Through PennyLane on a 4-vCPU Xeon VM (`benchmarks/bench_pennylane.py`, the
+energy and its gradient for RY/RZ layers and a CNOT ladder under a
+transverse-field Ising Hamiltonian, PennyLane's tape handling included): a
+12-qubit, 72-parameter gradient takes 0.0106 s against Lightning's adjoint
+0.0102 s (0.549 s by parameter shift before); 20 qubits and 160 parameters
+0.430 s against 1.489 s; the energy alone (the same pass with no
+parameters) 0.0759 s at 20 qubits and 1.06 s at 24, against Lightning's
+1.80 s and 38.9 s.
+
+**Correctness** (`tests/adjoint.rs`): every derivative matrix against
+finite differences of the gate's matrix; 40 random circuits of 3-7 qubits
+with every parameterized gate, fixed controlled gates, dense unitaries and
+barriers, and up to three random Pauli sums, against central finite
+differences of the reference simulator (values to 1e-12, derivatives to
+1e-7); a 15-qubit circuit (many blocks and parallel chunks); one and two
+qubits (fewer amplitudes than a block); repeated, reordered and missing
+parameters; errors. In Python, PennyLane's device against `default.qubit`'s
+backprop for every parameterized gate family (native and decomposed) and
+random circuits, and `qevedo.simulator.gradient` against finite differences.
+Six mutations of the Rust module and nine of the device each fail a test.
+
+## 12. Not done yet
 
 - **Calibration.** Fusion width (4) and region size (2^14 blocks) are fixed
   defaults chosen from the measurements above. A per-machine calibration

@@ -574,6 +574,40 @@ fn expectation(
     })
 }
 
+/// Values and derivatives of expectation values by adjoint differentiation;
+/// see `qevedo.simulator.gradient`. `parameters` are `(instruction index,
+/// parameter index)` pairs, `observables` lists of `(Pauli string,
+/// coefficient)` pairs. Returns the values and the Jacobian, one row per
+/// observable.
+#[pyfunction]
+#[pyo3(signature = (circuit, parameters, observables, threads = None))]
+#[allow(clippy::type_complexity)]
+fn adjoint_gradient(
+    py: Python<'_>,
+    circuit: &PyCircuit,
+    parameters: Vec<(usize, usize)>,
+    observables: Vec<Vec<(String, f64)>>,
+    threads: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
+    use qvd::pauliprop::{Observable, parse_pauli};
+    let observables: Vec<Observable> = observables
+        .iter()
+        .map(|terms| {
+            terms
+                .iter()
+                .map(|(label, c)| Ok((*c, parse_pauli(label).map_err(value_error)?)))
+                .collect::<PyResult<Observable>>()
+        })
+        .collect::<PyResult<_>>()?;
+    let placement = parse_threads(threads)?;
+    let circuit = circuit.inner.clone();
+    let result = compute(py, placement, move || {
+        qvd::adjoint::gradient(&circuit, &parameters, &observables)
+    })
+    .map_err(value_error)?;
+    Ok((result.values, result.jacobian))
+}
+
 fn backend_name(backend: Backend) -> &'static str {
     match backend {
         Backend::Auto => "auto",
@@ -991,6 +1025,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRunResult>()?;
     m.add_class::<PyExpectationResult>()?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
+    m.add_function(wrap_pyfunction!(adjoint_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(statevector_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(sample_bytes, m)?)?;

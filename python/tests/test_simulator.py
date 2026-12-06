@@ -9,6 +9,7 @@ from qevedo.simulator import (
     choose_backend,
     expectation,
     from_stim,
+    gradient,
     run,
     sample,
     sample_detectors,
@@ -229,6 +230,66 @@ def test_expectation_matches_the_state_vector():
         want = sum(c * dense_expectation(state, label) for label, c in observable.items())
         assert result.value == pytest.approx(want, abs=1e-9)
         assert result.truncated_one_norm == 0
+
+
+def test_gradient_matches_finite_differences():
+    # Values equal the state vector's; every derivative equals a central
+    # finite difference of the state vector's expectation values.
+    rng = random.Random(11)
+    gates = [("h", 1, 0), ("t", 1, 0), ("rx", 1, 1), ("ry", 1, 1), ("rz", 1, 1), ("p", 1, 1), ("u", 1, 3),
+             ("cx", 2, 0), ("cp", 2, 1), ("crx", 2, 1), ("cry", 2, 1), ("crz", 2, 1), ("rzz", 2, 1),
+             ("rxx", 2, 1), ("ccx", 3, 0)]  # fmt: skip
+    for case in range(8):
+        n = rng.randint(3, 6)
+        spec = []
+        for _ in range(20):
+            name, arity, params = rng.choice(gates)
+            spec.append((name, rng.sample(range(n), arity), [rng.uniform(-3, 3) for _ in range(params)]))
+
+        def build(spec):
+            circuit = Circuit(n)
+            for name, qubits, params in spec:
+                circuit.gate(name, qubits, params)
+            return circuit
+
+        labels = ["".join(rng.choice("IXYZ") for _ in range(n)) for _ in range(3)]
+        observables = [{label: rng.uniform(-1, 1)} for label in labels]
+        observables.append([(labels[0], 0.5), ("Z0", -1.0)])
+        values, jacobian = gradient(build(spec), observables)
+        pairs = [(i, k) for i, (_, _, params) in enumerate(spec) for k in range(len(params))]
+        assert jacobian.shape == (len(observables), len(pairs))
+
+        def value(spec, observable):
+            items = observable.items() if isinstance(observable, dict) else observable
+            state = statevector(build(spec))
+            total = 0.0
+            for label, c in items:
+                if label == "Z0":
+                    label = "I" * (n - 1) + "Z"
+                total += c * dense_expectation(state, label)
+            return total
+
+        h = 1e-5
+        for m, observable in enumerate(observables):
+            assert values[m] == pytest.approx(value(spec, observable), abs=1e-12), (case, m, observable)
+            for column, (i, k) in enumerate(pairs):
+                plus = [(name, qubits, list(params)) for name, qubits, params in spec]
+                minus = [(name, qubits, list(params)) for name, qubits, params in spec]
+                plus[i][2][k] += h
+                minus[i][2][k] -= h
+                fd = (value(plus, observable) - value(minus, observable)) / (2 * h)
+                assert jacobian[m, column] == pytest.approx(fd, abs=1e-7), (case, m, i, k)
+    # One observable, chosen parameters, and errors.
+    circuit = Circuit(2).ry(0.3, 0).cx(0, 1).rz(0.5, 1)
+    values, jacobian = gradient(circuit, "Z1", [(0, 0), (2, 0), (0, 0)])
+    assert values == pytest.approx([math.cos(0.3)])
+    assert jacobian.tolist()[0] == pytest.approx([-math.sin(0.3), 0.0, -math.sin(0.3)], abs=1e-14)
+    with pytest.raises(ValueError):
+        gradient(circuit, "Z0", [(1, 0)])  # cx has no parameter
+    with pytest.raises(ValueError):
+        gradient(circuit, "Z5")
+    with pytest.raises(ValueError):
+        gradient(Circuit(1).rx(0.1, 0).measure_all(), "Z0")
 
 
 def test_expectation_at_utility_scale():

@@ -43,9 +43,13 @@ How a circuit runs:
   qubits), come from Pauli propagation (``qevedo.simulator.expectation``),
   exact unless ``min_abs_coefficient`` is raised: for a Clifford circuit
   it costs one Pauli string per term, whatever the number of qubits.
-  Everything else (``qml.state``, ``qml.probs``, ``qml.density_matrix``,
-  any observable) is computed by PennyLane from the final state vector,
-  which the simulator returns in double precision, global phase included.
+  Tapes of expectation values only (Pauli sums, and observables on up to
+  four wires decomposed into Pauli strings) get their values from the Rust
+  pass of the adjoint method below, without parameters: one forward run and
+  one gather per Pauli string, in double precision. Everything else
+  (``qml.state``, ``qml.probs``, ``qml.density_matrix``, ``qml.var``, any
+  observable) is computed by PennyLane from the final state vector, which
+  the simulator returns in double precision, global phase included.
 
 Gates are read as the simulator's native gates where one matches exactly
 (``PauliX``...``Toffoli``, ``CSWAP``, ``IsingXX``, ``IsingZZ``, ``U3``,
@@ -54,13 +58,28 @@ gates through PennyLane's decompositions, and gates without a decomposition
 on up to four wires (``QubitUnitary``) as their matrices. Mid-circuit
 measurements, ``qml.cond`` and resets are deferred by PennyLane
 (``qml.defer_measurements``), which keeps a Clifford circuit Clifford when
-the conditioned gates are Pauli corrections. Gradients use PennyLane's
-parameter shift (``diff_method="best"`` picks it), which is exact.
+the conditioned gates are Pauli corrections.
+
+Gradients of exact expectation values of Pauli sums (Hamiltonians) come
+from adjoint differentiation (Jones & Gacon, arXiv:2009.02823) in Rust: one
+forward and one backward pass over a double-precision state vector give the
+derivatives by every parameter, where parameter shift runs the circuit twice
+per parameter. ``diff_method="best"`` (the default) and ``"adjoint"`` pick
+it, for any observable with a Pauli form and for ``Hadamard``,
+``Hermitian`` and other observables on up to four wires (decomposed into
+Pauli strings once). Circuits with shots, other measurements
+(``qml.probs``, ``qml.state``, ``qml.var``) or more than
+``max_statevector_qubits`` qubits use PennyLane's parameter shift under
+``"best"``, which is exact too. Derivatives are computed when
+PennyLane asks for them, after the forward run; a QNode with
+``grad_on_execution=True`` gets values and derivatives from one adjoint
+call instead (faster gradients, slower plain evaluations).
 """
 
 from __future__ import annotations
 
 import cmath
+from dataclasses import replace
 import numpy as np
 import pennylane as qml
 from pennylane.devices import Device, ExecutionConfig
@@ -68,10 +87,13 @@ from pennylane.devices.modifiers import simulator_tracking, single_tape_support
 from pennylane.devices.qubit import measure as _measure
 from pennylane.devices.preprocess import (
     decompose,
+    no_sampling,
+    validate_adjoint_trainable_params,
     validate_device_wires,
     validate_measurements,
     validate_observables,
 )
+from pennylane.exceptions import DeviceError
 from pennylane.measurements import ExpectationMP, VarianceMP
 from pennylane.tape import QuantumScript
 from pennylane.transforms import (
@@ -87,6 +109,7 @@ except ImportError:  # pragma: no cover - older PennyLane
     from pennylane.transforms.core import TransformProgram as _Pipeline
 
 from qevedo.simulator import BACKENDS, Circuit
+from qevedo.simulator._native import adjoint_gradient as _adjoint_gradient
 from qevedo.simulator import expectation as _expectation
 from qevedo.simulator import run as _run
 from qevedo.simulator import statevector as _statevector
@@ -164,10 +187,19 @@ def to_circuit(tape: QuantumScript, wire_order=None) -> tuple[Circuit, float]:
     The tape must hold only operations the device runs directly (after its
     preprocessing): native gates, Pauli channels, ``GlobalPhase`` and
     matrices on up to four wires."""
+    circuit, phase, _ = _convert(tape, wire_order)
+    return circuit, phase
+
+
+def _convert(tape: QuantumScript, wire_order=None) -> tuple[Circuit, float, list[int]]:
+    """``to_circuit``, plus the index of each operation's first instruction
+    in the circuit (a native gate is exactly one instruction there)."""
     wire_order = qml.wires.Wires(tape.wires if wire_order is None else wire_order)
     circuit = Circuit(len(wire_order))
     phase = 0.0
+    starts = []
     for op in tape.operations:
+        starts.append(len(circuit))
         name = op.name
         qubits = [wire_order.index(w) for w in op.wires]
         if name in _NATIVE:
@@ -201,7 +233,7 @@ def to_circuit(tape: QuantumScript, wire_order=None) -> tuple[Circuit, float]:
             circuit.unitary(matrix.tolist(), list(reversed(qubits)))
         else:
             raise ValueError(f"the Qevedo simulator cannot run {name} on {len(qubits)} wires")
-    return circuit, phase
+    return circuit, phase, starts
 
 
 def _pauli_terms(observable, wire_order) -> list[tuple[str, float]] | None:
@@ -268,6 +300,92 @@ def _pauli_expval(tensor: np.ndarray, sentence, wire_map, cache: dict) -> float:
 def _squared(observable):
     sentence = observable.pauli_rep
     return (sentence @ sentence).operation()
+
+
+# Operations whose trainable parameters adjoint differentiation handles: the
+# native gates with parameters (each one instruction whose parameters are
+# the operation's, in order) and GlobalPhase, which does not change any
+# expectation value. Anything else with a trainable parameter is decomposed
+# first, as default.qubit does, and PennyLane carries the derivatives
+# through the decomposition.
+_DIFFERENTIABLE = {name for name, (method, arity) in _NATIVE.items() if arity} | {"GlobalPhase"}
+
+
+def _adjoint_stopping_condition(op: qml.operation.Operator) -> bool:
+    if not _supported(op) or op.name in _CHANNELS:
+        return False
+    return op.name in _DIFFERENTIABLE or not any(qml.math.requires_grad(d) for d in op.data)
+
+
+def _adjoint_sentence(obs):
+    """The observable as a PennyLane ``PauliSentence`` with real
+    coefficients, or None. Observables without a Pauli form (``Hadamard``,
+    ``Hermitian``, products with them) on up to four wires are decomposed
+    from their matrix (at most 256 strings)."""
+    sentence = obs.pauli_rep
+    if sentence is None and obs.has_matrix and 0 < len(obs.wires) <= 4:
+        matrix = np.asarray(qml.math.toarray(qml.matrix(obs, wire_order=obs.wires)), dtype=np.complex128)
+        if not np.allclose(matrix, matrix.conj().T, atol=1e-10):
+            return None
+        sentence = qml.pauli.pauli_decompose(matrix, wire_order=obs.wires, pauli=True)
+    if sentence is None or not _real(sentence):
+        return None
+    return sentence
+
+
+def _adjoint_observable(obs) -> bool:
+    return _adjoint_sentence(obs) is not None
+
+
+def _adjoint_measurements_supported(tape: QuantumScript) -> bool:
+    return all(
+        isinstance(mp, ExpectationMP) and mp.obs is not None and _adjoint_observable(mp.obs)
+        for mp in tape.measurements
+    )
+
+
+def _check_adjoint_measurements(tape: QuantumScript) -> None:
+    if not _adjoint_measurements_supported(tape):
+        raise DeviceError(
+            "adjoint differentiation on the Qevedo simulator needs expectation values of "
+            "Pauli words, sums of them (Hamiltonians), or observables on up to four wires; "
+            "use diff_method='parameter-shift' for other measurements"
+        )
+
+
+@qml.transform
+def _validate_adjoint(tape: QuantumScript):
+    """Adjoint differentiation here: expectation values only (see
+    ``_adjoint_sentence`` for the observables)."""
+    _check_adjoint_measurements(tape)
+    return (tape,), lambda results: results[0]
+
+
+def _rust_observables(tape: QuantumScript, wire_order):
+    """The tape's observables as ``(sparse label, coefficient)`` lists over
+    the simulator's qubits, for ``qvd::adjoint``, and each one's identity
+    term (a constant) kept apart."""
+    observables, constants = [], []
+    for mp in tape.measurements:
+        terms = []
+        for word, coefficient in _adjoint_sentence(mp.obs).items():
+            label = " ".join(f"{letter}{wire_order.index(w)}" for w, letter in word.items())
+            terms.append((label, complex(qml.math.toarray(coefficient)).real))
+        constants.append(sum(c for label, c in terms if not label))
+        observables.append([(label, c) for label, c in terms if label])
+    return observables, constants
+
+
+def _jacobian_format(jacobian: np.ndarray):
+    """A ``(measurements, parameters)`` Jacobian in PennyLane's nesting: a
+    scalar for one of each, a tuple over the longer side when the other has
+    one entry, else a tuple of tuples (default.qubit's convention)."""
+    jacobian = np.squeeze(jacobian)
+    if jacobian.ndim == 0:
+        return np.array(jacobian)
+    if jacobian.ndim == 1:
+        return tuple(np.array(j) for j in jacobian)
+    return tuple(tuple(np.array(j) for j in row) for row in jacobian)
 
 
 @qml.transform
@@ -358,16 +476,28 @@ class QevedoDevice(Device):
         self.last_methods: list[str] = []
 
     def preprocess_transforms(self, execution_config: ExecutionConfig | None = None):
+        adjoint = execution_config is not None and execution_config.gradient_method == "adjoint"
         program = _Pipeline()
         program.add_transform(validate_device_wires, wires=self.wires, name=self.name)
+        if adjoint:
+            # This program runs before PennyLane's autodiff boundary, so
+            # trainable parameters are visible here: decompose every
+            # trainable operation the adjoint pass cannot differentiate.
+            program.add_transform(no_sampling, name="adjoint + " + self.name)
+            program.add_transform(_validate_adjoint)
         program.add_transform(defer_measurements, allow_postselect=False)
         program.add_transform(_rotate_for_sampling)
         program.add_transform(
             decompose,
-            stopping_condition=_supported,
+            stopping_condition=_adjoint_stopping_condition if adjoint else _supported,
             skip_initial_state_prep=False,
             name=self.name,
         )
+        if adjoint:
+            # PennyLane's rule for every adjoint device: no trainable state
+            # preparation, and a warning for trainable observable parameters
+            # (their columns are zero, as on default.qubit and Lightning).
+            program.add_transform(validate_adjoint_trainable_params)
         program.add_transform(validate_measurements, analytic_measurements=_accepts_measurement, name=self.name)
         program.add_transform(validate_observables, stopping_condition=lambda obs: True, name=self.name)
         program.add_transform(broadcast_expand)
@@ -376,6 +506,103 @@ class QevedoDevice(Device):
     def execute(self, circuits, execution_config: ExecutionConfig | None = None):
         self.last_methods = []
         return tuple(self._execute(tape) for tape in circuits)
+
+    # -- derivatives ------------------------------------------------------
+
+    def _adjoint_possible(self, circuit: QuantumScript | None) -> bool:
+        """Whether the adjoint pass can differentiate ``circuit`` (any
+        circuit when None): exact, small enough for a state vector, and
+        measuring expectation values the pass reads."""
+        wires = self.wires if self.wires is not None else (circuit.wires if circuit is not None else ())
+        if len(wires) > self._max_statevector_qubits:
+            return False
+        if circuit is None:
+            return True
+        return not circuit.shots and _adjoint_measurements_supported(circuit)
+
+    def supports_derivatives(self, execution_config: ExecutionConfig | None = None, circuit=None) -> bool:
+        if execution_config is None:
+            return self._adjoint_possible(circuit)
+        if execution_config.gradient_method in {"adjoint", "best", "device"}:
+            return self._adjoint_possible(circuit)
+        return False
+
+    def setup_execution_config(
+        self, config: ExecutionConfig | None = None, circuit: QuantumScript | None = None
+    ) -> ExecutionConfig:
+        config = config or ExecutionConfig()
+        method = config.gradient_method
+        # The base class resolves everything but the gradient method (it
+        # would turn "best" into the generic "device").
+        config = super().setup_execution_config(replace(config, gradient_method=None), circuit)
+        if method in {"adjoint", "best", "device"} and self._adjoint_possible(circuit):
+            # Derivatives on the backward pass only, unless the QNode asks
+            # for grad_on_execution=True. Lightning's default (True) runs the
+            # whole adjoint pass on every forward call with trainable
+            # parameters: here a 20-qubit Ising energy then takes 0.32 s
+            # instead of 0.076 s (24 qubits: 7.7 s instead of about 1.2 s),
+            # while separate derivatives cost a gradient one more forward
+            # run (12 qubits: 11.4 ms instead of 7.3 ms; 20: 0.41 s instead
+            # of 0.33 s).
+            grad_on_execution = False if config.grad_on_execution is None else config.grad_on_execution
+            return replace(
+                config,
+                gradient_method="adjoint",
+                use_device_gradient=True,
+                grad_on_execution=grad_on_execution,
+            )
+        return replace(config, gradient_method=method)
+
+    def compute_derivatives(self, circuits, execution_config: ExecutionConfig | None = None):
+        return tuple(self._adjoint(tape)[1] for tape in circuits)
+
+    def execute_and_compute_derivatives(self, circuits, execution_config: ExecutionConfig | None = None):
+        self.last_methods = []
+        results = tuple(self._adjoint(tape) for tape in circuits)
+        return tuple(r[0] for r in results), tuple(r[1] for r in results)
+
+    def _adjoint(self, tape: QuantumScript):
+        """Values and Jacobian of one exact tape of Pauli-sum expectation
+        values, by the Rust adjoint pass (``qvd::adjoint``)."""
+        if tape.shots:
+            raise DeviceError("adjoint differentiation needs exact results (shots=None)")
+        _check_adjoint_measurements(tape)
+        wire_order = tape.wires
+        circuit, _, starts = _convert(tape, wire_order)
+        if circuit.has_noise():
+            raise DeviceError("adjoint differentiation cannot differentiate noise channels")
+        # Map PennyLane's trainable parameters (indices into the parameters
+        # of all operations, then of the observables) to (instruction,
+        # parameter) pairs. GlobalPhase and observable parameters get a zero
+        # column: the first changes no expectation value, and PennyLane's
+        # adjoint rule does not differentiate the second (it warns, in
+        # preprocessing; Lightning returns zeros there too).
+        trainable = list(tape.trainable_params)
+        column = {index: c for c, index in enumerate(trainable)}
+        requests, columns = [], []
+        index = 0
+        for op, start in zip(tape.operations, starts):
+            for k in range(len(op.data)):
+                if index in column:
+                    if op.name in _NATIVE and _NATIVE[op.name][1]:
+                        requests.append((start, k))
+                        columns.append(column[index])
+                    elif op.name != "GlobalPhase":
+                        raise DeviceError(
+                            f"adjoint differentiation cannot differentiate {op.name} on the Qevedo simulator"
+                        )
+                index += 1
+        observables, constants = _rust_observables(tape, wire_order)
+        if circuit.num_qubits == 0:
+            values, partial = [0.0] * len(observables), [[] for _ in observables]
+        else:
+            values, partial = _adjoint_gradient(circuit, requests, observables, threads=self._threads)
+        jacobian = np.zeros((len(observables), len(trainable)))
+        if requests:
+            jacobian[:, columns] = np.asarray(partial).reshape(len(observables), len(requests))
+        self.last_methods.append("adjoint")
+        values = tuple(np.float64(v + c) for v, c in zip(values, constants))
+        return (values[0] if len(values) == 1 else values), _jacobian_format(jacobian)
 
     # -- one tape ---------------------------------------------------------
 
@@ -393,6 +620,16 @@ class QevedoDevice(Device):
             self.last_methods.append("pauli_propagation")
             return self._propagated(tape, circuit, wire_order)
         self.last_methods.append("statevector")
+        if circuit.num_qubits and _adjoint_measurements_supported(tape):
+            # Expectation values only: the Rust pass of the adjoint method
+            # without parameters (one forward run, one gather per Pauli
+            # string, one dot product) instead of returning the state to
+            # NumPy, reordering it and summing there: 0.066 s against about
+            # 0.30 s for a 20-qubit Ising energy.
+            observables, constants = _rust_observables(tape, wire_order)
+            values, _ = _adjoint_gradient(circuit, [], observables, threads=self._threads)
+            results = tuple(np.float64(v + c) for v, c in zip(values, constants))
+            return results[0] if len(results) == 1 else results
         state = self._state(circuit, phase)
         # default.qubit's own exact measurement functions, on wires renamed
         # to the state's axes 0..n-1 (an observable is applied to the state,

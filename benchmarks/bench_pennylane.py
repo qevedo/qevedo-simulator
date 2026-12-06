@@ -18,9 +18,9 @@ result is checked against a reference:
 - vqe: a hardware-efficient ansatz (RY, RZ on every wire, a CNOT ladder,
   `layers` times) and a transverse-field Ising Hamiltonian; the energy
   equals lightning.qubit's to 1e-8;
-- gradient: the same energy's gradient over every parameter (parameter shift
-  on Qevedo, backprop on default.qubit, adjoint on lightning.qubit) equals
-  lightning.qubit's to 1e-7;
+- gradient: the same energy's gradient over every parameter (adjoint
+  differentiation on Qevedo and lightning.qubit, backprop on default.qubit)
+  equals lightning.qubit's to 1e-7;
 - ghz: `qml.counts()` of a GHZ state: only all-0 and all-1, each within 5σ
   of half the shots;
 - clifford energy: random Clifford layers (H, S, X or Y on every wire,
@@ -73,7 +73,7 @@ def vqe_case(n, layers, gradient=False):
         return qml.expval(H)
 
     if gradient:
-        diff = {"qvd": "parameter-shift", "default.qubit": "backprop", "lightning.qubit": "adjoint"}
+        diff = {"qvd": "adjoint", "default.qubit": "backprop", "lightning.qubit": "adjoint"}
 
         def call(dev, name):
             return qml.grad(qml.QNode(qfunc, dev, diff_method=diff[name]))(params)
@@ -199,6 +199,7 @@ CASES = {
     "vqe energy 20 qubits, 4 layers": lambda: vqe_case(20, 4),
     "vqe energy 24 qubits, 4 layers": lambda: vqe_case(24, 4),
     "vqe gradient 12 qubits, 3 layers": lambda: vqe_case(12, 3, gradient=True),
+    "vqe gradient 20 qubits, 4 layers": lambda: vqe_case(20, 4, gradient=True),
     "ghz 100 qubits": lambda: ghz_case(100, 10_000),
     "ghz 1000 qubits": lambda: ghz_case(1000, 10_000),
     "clifford energy 100 qubits, depth 10": lambda: clifford_energy_case(100, 10),

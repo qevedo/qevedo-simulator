@@ -127,7 +127,7 @@
     "notes": "cirq.csv by benchmarks/bench_cirq.py: the same cirq.Circuit through each simulator's cirq.Sampler.run (QevedoSampler auto on 4 threads, qsimcirq.QSimSimulator with t = 4, cirq.Simulator, cirq.CliffordSimulator, stimcirq.StimSampler), conversion included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.20 built for x86-64-v3 (the wheels' instruction set)."
   },
   "pennylane_machine": {
-    "date": "2026-12-04",
+    "date": "2026-12-06",
     "cpu": "Intel Xeon @ 2.30 GHz cloud virtual machine, 4 vCPUs (AVX2, FMA, AVX-512)",
     "memory": "15 GB",
     "os": "Linux 6.18",
@@ -138,6 +138,6 @@
       "stim": "1.16.0",
       "numpy": "2.5.5"
     },
-    "notes": "pennylane.csv by benchmarks/bench_pennylane.py: the same QNode on each device through qml.QNode (qevedo.simulator with threads = 4, default.qubit, lightning.qubit with OpenMP on all cores, default.clifford, default.mixed), PennyLane's tape construction and preprocessing included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.21 built for x86-64-v3 (the wheels' instruction set)."
+    "notes": "pennylane.csv by benchmarks/bench_pennylane.py: the same QNode on each device through qml.QNode (qevedo.simulator with threads = 4, default.qubit, lightning.qubit with OpenMP on all cores, default.clifford, default.mixed), PennyLane's tape construction and preprocessing included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.22 built for x86-64-v3 (the wheels' instruction set); the 2026-12-06 rerun added the 20-qubit gradient case and runs Qevedo's gradients with diff_method='adjoint'."
   }
 }
