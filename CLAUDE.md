@@ -36,6 +36,43 @@ get more than 3% slower.
   `qvd` is still the Rust crate's name, so it's fine in code, `qvd::` paths
   and benchmark data keys such as `simulator="qvd"`.
 
+## Comparing with other simulators
+
+A December 2026 audit found several published comparisons unfair to the
+other tools (see the notes in README.md and `benchmarks/audit/`). A speed
+comparison with another simulator may be published only if it follows all
+of these:
+
+- **The competitor at its best.** Time it through its fastest documented
+  path (for Stim, `sample_write` or `FlipSimulator`, not only
+  `compile_detector_sampler().sample()`) and at its best settings: sweep the
+  obvious knobs (qsim's fusion size `f`; Aer's fusion, precision,
+  `mps_lapack`, `mps_omp_threads`, `shot_branching_enable`; Lightning with
+  `diff_method=None` for plain values, since its default computes a gradient
+  on every call with trainable parameters) and record the settings used.
+- **Threads.** Report single-thread numbers next to multi-thread ones. For a
+  tool that runs one thread per process (Stim, pauli-prop), also give a
+  k-process baseline or say plainly that it has none.
+- **The same work on both sides.** Time the same layers (parsing,
+  conversion, compilation, sampling, output format). Report one-off costs
+  (compilation, a reference sample) separately from per-shot costs, over a
+  sweep of shot counts.
+- **One machine, quiet, current versions.** Every column of a table from
+  the same quiet machine and the same versions, with each competitor's
+  latest release. One warm-up, then at least 5 interleaved runs per tool,
+  the same for every tool, reporting the median and the spread.
+- **Standard circuits.** Prefer the community's circuits (Stim's
+  `stim.Circuit.generated`, Google's and qsim's 2D random circuits, IBM's
+  utility circuit, MQT Bench) to our own generators, and say why when
+  using ours. Check correctness on the whole output, not a prefix.
+- **Scripts write every number.** No CSV assembled by hand from printed
+  output.
+- **Name interface results as such.** A comparison through Qiskit, Cirq or
+  PennyLane against a generalist (Aer, `default.qubit`) is an interface
+  result, not a method result: never write it as "faster than Stim".
+
+If a comparison cannot meet these, do not publish it as a speed-up.
+
 ## Automation in these repositories
 
 The owner, Alejandro Morais (Qevedo Computing), runs a daily cloud routine,

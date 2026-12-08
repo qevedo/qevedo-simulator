@@ -10,57 +10,42 @@ simulating a large circuit is limited by **memory bandwidth**, not by
 arithmetic. Every gate on a 30-qubit state reads and writes 8–16 GiB, so the
 fastest simulator is the one that makes the fewest passes over memory.
 
-On an Intel i9-14900K (24 cores, AVX2, 62 GB RAM) it runs 3–4× faster than
-Google's qsim and 7–12× faster than Qiskit Aer on the same circuits (details
-below).
-
-Clifford circuits go to a stabilizer backend instead, which has no 2ⁿ
-memory wall: a distance-101 surface code (20,401 qubits, 5.1M gates, 1M
-measurements) samples 10,000 shots in 1.5 s, 8× faster than Stim and
-2.8× faster on a single thread (details below, including a caveat on how
-Stim was timed; re-timed fairly on a 4-vCPU machine, Qevedo is 6.5× and 3.0×
-faster at this size, and within 1.3× of Stim at d = 11 and 21). It also samples Pauli
-noise (Stim's channels, independently in every shot), which error-correction
-studies need: the same distance-101 code with circuit-level depolarizing
-noise samples 10,000 shots in 6.0 s on a 4-vCPU virtual machine, where
-Stim takes 37.5 s, with the same detection statistics. Stim's own
-circuit files run directly, detectors included: detection events of
-Stim's generated distance-51 surface code come out 9.0× faster than from
-Stim's detector sampler (5.1× on one thread), and bit-packed at
-distance 101 in 13.6 s against Stim's 303 s; circuits that measure
-Pauli products directly (`MPP`) with correlated errors run too, 4.0–6.9×
-faster than Stim on a toric-code memory. Qiskit dynamic circuits whose
-feed-forward is Pauli corrections (`if_test` on one bit) run there too:
-24–238× faster than Qiskit Aer through `backend.run` on teleportation,
-constant-depth GHZ and repetition-code circuits of 49–200 qubits. Qiskit
-Aer noise models of Pauli errors (depolarizing, Pauli and readout errors)
-run on the same backends: 30–381× faster than Aer with the same
-`NoiseModel` on noisy repetition codes and GHZ states. Cirq circuits run
-through a `cirq.Sampler` (`qevedo.simulator.cirq`), noise, mid-circuit
-measurements and classical control included: 1.2–4.2× faster than qsim on
-random and Clifford+T circuits of 20–26 qubits and 1.1–3.0× faster than
-Stim's `stimcirq` sampler on GHZ, teleportation and noisy repetition-code
-circuits, all through the same interface. PennyLane QNodes run on the device
-`qml.device("qevedo.simulator")` (`qevedo.simulator.pennylane`): exact
-VQE energies 25–41× faster than `lightning.qubit` at 20–24 qubits,
-gradients by adjoint differentiation 3.0× faster at 20 qubits (slower than
-Lightning's at 12 and 16), GHZ sampling 10–11× faster than `default.clifford`,
-and Clifford+T and noisy circuits that PennyLane's own devices need a full
-state vector or density matrix for (details below). Other circuits too large
-for a state vector run on a matrix product state backend, exact while the
-entanglement is low and approximate, with a fidelity estimate, beyond: it is
-1.6–14× faster than the faster of Qiskit Aer's and quimb's MPS simulators on
-the same circuits. Circuits with few non-Clifford gates run on a
+It has five backends behind one interface: an AVX2 state vector; a
+stabilizer backend for Clifford circuits, with Pauli noise and classical
+feedback, that reads Stim's circuit files and returns detection events; a
 near-Clifford backend (a Clifford frame around a small dense state, after
-Clifft): a 200-qubit Clifford+T circuit with 20 T gates samples 1000 shots in
-0.11 s, where every Qiskit Aer method either takes over 10 minutes or
-does not support it. It samples Pauli noise as well, exactly, and is
-1.2–16× faster than Clifft on all 10 noisy circuits of the benchmark
-(details below). Expectation values of circuits far beyond any state
-vector come from Pauli propagation: `<Z62>` of IBM's 127-qubit, 20-step
-kicked Ising "utility" circuit in 0.25–9.6 s, with the same result as IBM's
-pauli-prop and 14.6–117× faster than it end to end (5.0–15.7× faster than
-its propagation step alone, on 4 threads).
+Clifft) for circuits with few non-Clifford gates, noise included; a matrix
+product state backend for low-entanglement circuits; and Pauli propagation
+for expectation values of circuits far beyond any state vector, such as
+`<Z62>` of IBM's 127-qubit kicked Ising "utility" circuit, with the same
+result as IBM's pauli-prop. Qiskit (backend, primitives, dynamic circuits
+and Aer noise models), Cirq (`cirq.Sampler`) and PennyLane
+(`qml.device("qevedo.simulator")`, adjoint gradients) circuits run on all of
+them.
+
+> **Benchmarks are being re-measured.** An audit in December 2026 found that
+> several earlier comparisons were not fair to the other simulators: some
+> were timed through a slower interface than their fastest one, left at
+> default settings, given single-threaded numbers against our multi-threaded
+> ones, or measured on different machines and versions. The headline
+> speed-ups that used to be here have been removed. The sections below keep
+> the old tables for reference, with notes where they are known to be
+> wrong; new numbers will replace them, measured on one machine with each
+> tool at its best settings. What is known so far, from spot checks on a
+> shared i9-14900K ([`benchmarks/audit/`](benchmarks/audit/)):
+>
+> - **Stim:** on one thread, detection events of Stim's generated
+>   distance-51 surface code (10,000 shots) take Qevedo 0.74–0.81 s and
+>   Stim's fastest outputs 0.72–0.76 s: level. Qevedo on 8 threads in one
+>   process takes 0.28 s; Stim runs one thread per process.
+> - **Clifft 0.14:** faster than Qevedo's near-Clifford backend on circuits
+>   with more T gates (8–12× at 24 T gates on 24 qubits). Qevedo is faster
+>   on the benchmark's large circuits with few T gates, mostly because
+>   Clifft's compile step costs more there.
+> - Earlier comparisons with PennyLane Lightning timed its energies
+>   together with a gradient; qsim ran at its default gate fusion; Aer's MPS
+>   ran without LAPACK and on one thread; the Pauli propagation end-to-end
+>   figure included a Qiskit Python step outside pauli-prop.
 
 ## How it works
 
@@ -84,7 +69,15 @@ The recorded data (CSV), the scripts that produced it and the charts are in
 [`benchmarks/`](benchmarks/), with the full method in
 [benchmarks/README.md](benchmarks/README.md).
 
+> **Provisional.** These comparisons predate the December 2026 audit and
+> are being re-measured (see the note at the top). Known problems include
+> competitors timed through slower interfaces or at default settings,
+> single-threaded tools compared with multi-threaded runs, mixed machines
+> and versions, and some tables assembled by hand from printed output.
+
 ### State-vector simulation
+
+> **Known problem (December 2026 audit):** The random circuits here are on a 1D line, which suits cache blocking; qsim's and Google's are 2D. Each competitor ran once at default fusion, through Python with one shot sampled, while Qevedo was timed in a Rust binary. qsim's QFT times did not reproduce in a recheck.
 
 ![State-vector benchmark: Qevedo vs qsim vs Qiskit Aer](benchmarks/charts/statevector.svg)
 
@@ -111,6 +104,8 @@ backend is single precision only. Amplitudes were checked against Qiskit Aer
 (maximum difference 7×10⁻¹³ in double precision).
 
 ### Clifford circuits
+
+> **Known problem (December 2026 audit):** Stim was given one instruction per line, which slows it down, and the columns were measured under different loads with version 0.1.0. Not a fair comparison.
 
 ![Stabilizer benchmark: Qevedo vs Stim vs Qiskit Aer](benchmarks/charts/stabilizer.svg)
 
@@ -151,6 +146,8 @@ Qevedo are within 1.3× of each other at d = 11 and 21, and Qevedo's lead starts
 at d = 51.
 
 ### Noisy Clifford circuits (error correction)
+
+> **Known problem (December 2026 audit):** Measured on a 4-vCPU VM; Stim ran once at d = 101, and half of its time there is a one-off reference sample that error-correction runs spread over millions of shots.
 
 ![Noisy stabilizer benchmark: Qevedo vs Stim](benchmarks/charts/noise.svg)
 
@@ -197,6 +194,8 @@ sampled distributions against exact ones summed over every combination of
 errors.
 
 ### Stim's circuits and detection events
+
+> **Known problem (December 2026 audit):** Stim was timed through `compile_detector_sampler().sample()`, its slowest output path. Its `sample_write` and `FlipSimulator` outputs are 4–11× faster, and level with Qevedo on one thread at d = 51. Stim does have measurement-major output (`FlipSimulator.get_measurement_flips`). The speed-ups below overstate Qevedo.
 
 Decoders do not take measurement records but detection events: which
 detectors (parities of measurements that are fixed without noise) fired,
@@ -366,6 +365,8 @@ programs) match the `if`s applied literally, branch by branch.
 
 ### Noisy circuits from Qiskit (Aer noise models)
 
+> **Known problem (December 2026 audit):** Aer ran without shot branching (`shot_branching_enable`), which can make its state-vector case much faster. These are comparisons of interfaces, not of methods.
+
 `QevedoSimulator(noise_model=noise)` reads a Qiskit Aer `NoiseModel`:
 `pauli_error`, `depolarizing_error`, `phase_damping_error` and other errors
 that are Pauli channels become the simulator's Pauli channels, placed where
@@ -397,6 +398,8 @@ circuits under random noise models match a density-matrix evaluation of
 Aer's documented behaviour, and agree with Aer itself.
 
 ### Circuits from Cirq
+
+> **Known problem (December 2026 audit):** qsim ran at its default gate fusion (`f = 2`); larger fusion is faster on these circuits, so the qsim margins below may be gone. The stimcirq rows measure Python conversion, not Stim.
 
 `qevedo.simulator.cirq.QevedoSampler` is a `cirq.Sampler`: Cirq's gates are
 matched to the simulator's own by their matrices (global phase kept aside),
@@ -433,6 +436,8 @@ circuits) gives Cirq's final state exactly, global phase included, and 24
 random noisy dynamic circuits match an exact density-matrix evaluation.
 
 ### Circuits from PennyLane
+
+> **Known problem (December 2026 audit):** With trainable parameters, `lightning.qubit` computes a full adjoint gradient on every energy call by default, so the energy speed-ups below compare an energy with an energy plus a gradient.
 
 `qml.device("qevedo.simulator")` is a PennyLane device: with shots, each
 tape runs on the method `run` picks (stabilizer, near-Clifford, state
@@ -478,6 +483,8 @@ agree with `default.qubit`, and sampled noise with `default.mixed`.
 
 ### Low-entanglement circuits (MPS)
 
+> **Known problem (December 2026 audit):** Aer ran with `mps_lapack=False` and one OpenMP thread for its MPS, and quimb's time is mostly per-shot Python sampling; competitors ran once, Qevedo best of 3, under heavy load.
+
 ![MPS benchmark: Qevedo vs Qiskit Aer vs quimb](benchmarks/charts/mps.svg)
 
 1000 shots each, the same truncation in all three (at most χ singular
@@ -513,6 +520,8 @@ fast as an SVD. Details are in
 [docs/DESIGN.md](docs/DESIGN.md#8-matrix-product-state-backend-mps).
 
 ### Clifford+T circuits (near-Clifford)
+
+> **Known problem (December 2026 audit):** These used clifft 0.13.0 and timed its compile on every repeat. With clifft 0.14.0, Clifft is 8–12× faster than Qevedo at 24 T gates on 24 qubits; Qevedo stays ahead on the large, few-T circuits below.
 
 Random Clifford+T circuits (`library::random_clifford_t`: layers of random
 one-qubit Cliffords and CX on random pairs, with T gates on random qubits),
@@ -638,6 +647,8 @@ wheel), and run faster: the 100-qubit, 24-T example of
 `compare_examples.py` took 0.41 s against 1.86 s.
 
 ### Expectation values (Pauli propagation)
+
+> **Known problem (December 2026 audit):** The end-to-end figures include a Qiskit Python step outside pauli-prop's algorithm, and the 4-thread figures compare with a single-threaded tool. On one thread against pauli-prop's propagation alone, Qevedo is 2.4–5.5× faster in this data.
 
 ![Pauli propagation benchmark: Qevedo vs IBM pauli-prop](benchmarks/charts/pauliprop.svg)
 

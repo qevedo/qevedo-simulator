@@ -293,6 +293,7 @@ what new fact would justify another attempt.
 
 ## Method lessons
 
+- **Benchmark against the competitor at its best** (2026-12-08 audit, `benchmarks/audit/`): Stim's `compile_detector_sampler().sample()` is 4-11× slower than its `sample_write`/`FlipSimulator` outputs, which are level with Qevedo on one thread at d = 51; clifft 0.14 is 8-12× faster than Qevedo at 24 T gates on 24 qubits; Lightning's default computes a gradient on every energy call with trainable parameters; qsim was left at fusion `f = 2`; Aer's MPS at `mps_lapack=False` and one thread. The headline speed-ups were withdrawn from README and qevedo.com. Follow the rules in CLAUDE.md, "Comparing with other simulators", for every new comparison.
 - **Compare wheel against wheel** (2026-12-08): an editable `maturin develop` install against an installed wheel read 1.09 on unchanged code; build both sides with `maturin build` into separate venvs.
 - **Time the Rust call from Python with and without `threads=`** (2026-12-08): a new rayon pool per call (and a sysfs topology read) cost 0.10-0.15 ms, a quarter of a 12-qubit expectation value; pools are now cached per placement.
 - **Best-of-200 readings on this Firecracker VM moved 2× between runs** (2026-12-08; `vmstat` showed no steal): decide only from paired, randomly ordered old/new subprocess runs (`pair.py`-style, medians of ratios), never from one probe run.
