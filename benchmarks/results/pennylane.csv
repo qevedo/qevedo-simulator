@@ -1,26 +1,29 @@
 simulator,case,qubits,shots,seconds,runs,method,check,version
-qvd,"vqe energy 20 qubits, 4 layers",20,exact,0.0759,3,statevector,pass,0.1.22
-default.qubit,"vqe energy 20 qubits, 4 layers",20,exact,2.1270,3,,pass,0.45.1
-lightning.qubit,"vqe energy 20 qubits, 4 layers",20,exact,1.8019,3,,pass,0.45.0
-qvd,"vqe energy 24 qubits, 4 layers",24,exact,1.0605,3,statevector,pass,0.1.22
-default.qubit,"vqe energy 24 qubits, 4 layers",24,exact,62.1740,3,,pass,0.45.1
-lightning.qubit,"vqe energy 24 qubits, 4 layers",24,exact,38.8651,3,,pass,0.45.0
-qvd,"vqe gradient 12 qubits, 3 layers",12,exact,0.0106,3,"adjoint,statevector",pass,0.1.22
-default.qubit,"vqe gradient 12 qubits, 3 layers",12,exact,0.0656,3,,pass,0.45.1
-lightning.qubit,"vqe gradient 12 qubits, 3 layers",12,exact,0.0102,3,,pass,0.45.0
-qvd,"vqe gradient 20 qubits, 4 layers",20,exact,0.4299,3,"adjoint,statevector",pass,0.1.22
-default.qubit,"vqe gradient 20 qubits, 4 layers",20,exact,9.2879,3,,pass,0.45.1
-lightning.qubit,"vqe gradient 20 qubits, 4 layers",20,exact,1.4886,3,,pass,0.45.0
-qvd,ghz 100 qubits,100,10000,0.0093,3,stabilizer,pass,0.1.22
-default.clifford,ghz 100 qubits,100,10000,0.1150,3,,pass,0.45.1
-qvd,ghz 1000 qubits,1000,10000,0.1090,3,stabilizer,pass,0.1.22
-default.clifford,ghz 1000 qubits,1000,10000,1.0491,3,,pass,0.45.1
-qvd,"clifford energy 100 qubits, depth 10",100,exact,0.0276,3,pauli_propagation,pass,0.1.22
-default.clifford,"clifford energy 100 qubits, depth 10",100,exact,0.0255,3,,pass,0.45.1
-qvd,"clifford energy 1000 qubits, depth 10",1000,exact,0.3250,3,pauli_propagation,pass,0.1.22
-default.clifford,"clifford energy 1000 qubits, depth 10",1000,exact,0.3802,3,,pass,0.45.1
-qvd,"clifford+t 24 qubits, 16 T",24,10000,0.0345,3,near_clifford,pass,0.1.22
-lightning.qubit,"clifford+t 24 qubits, 16 T",24,10000,8.2885,3,,pass,0.45.0
-default.qubit,"clifford+t 24 qubits, 16 T",24,10000,65.8092,3,,pass,0.45.1
-qvd,"noisy clifford+t 10 qubits, 4 T",10,10000,0.0120,3,near_clifford,pass,0.1.22
-default.mixed,"noisy clifford+t 10 qubits, 4 T",10,10000,22.9369,3,,pass,0.45.1
+qvd,"vqe energy 20 qubits, 4 layers",20,exact,0.0527,3,statevector,pass,0.1.23
+default.qubit,"vqe energy 20 qubits, 4 layers",20,exact,1.6001,3,,pass,0.45.1
+lightning.qubit,"vqe energy 20 qubits, 4 layers",20,exact,1.3224,3,,pass,0.45.0
+qvd,"vqe energy 24 qubits, 4 layers",24,exact,0.9434,3,statevector,pass,0.1.23
+default.qubit,"vqe energy 24 qubits, 4 layers",24,exact,66.2049,3,,pass,0.45.1
+lightning.qubit,"vqe energy 24 qubits, 4 layers",24,exact,38.6216,3,,pass,0.45.0
+qvd,"vqe gradient 12 qubits, 3 layers",12,exact,0.0120,3,"adjoint,statevector",pass,0.1.23
+default.qubit,"vqe gradient 12 qubits, 3 layers",12,exact,0.0643,3,,pass,0.45.1
+lightning.qubit,"vqe gradient 12 qubits, 3 layers",12,exact,0.0084,3,,pass,0.45.0
+qvd,"vqe gradient 20 qubits, 4 layers",20,exact,0.4320,3,"adjoint,statevector",pass,0.1.23
+default.qubit,"vqe gradient 20 qubits, 4 layers",20,exact,9.1533,3,,pass,0.45.1
+lightning.qubit,"vqe gradient 20 qubits, 4 layers",20,exact,1.2786,3,,pass,0.45.0
+qvd,"vjp 16 outputs, 16 qubits, 3 layers",16,exact,0.0611,3,"adjoint,statevector",pass,0.1.23
+default.qubit,"vjp 16 outputs, 16 qubits, 3 layers",16,exact,0.4545,3,,pass,0.45.1
+lightning.qubit,"vjp 16 outputs, 16 qubits, 3 layers",16,exact,0.0511,3,,pass,0.45.0
+qvd,ghz 100 qubits,100,10000,0.0104,3,stabilizer,pass,0.1.23
+default.clifford,ghz 100 qubits,100,10000,0.1061,3,,pass,0.45.1
+qvd,ghz 1000 qubits,1000,10000,0.1415,3,stabilizer,pass,0.1.23
+default.clifford,ghz 1000 qubits,1000,10000,1.5552,3,,pass,0.45.1
+qvd,"clifford energy 100 qubits, depth 10",100,exact,0.0384,3,pauli_propagation,pass,0.1.23
+default.clifford,"clifford energy 100 qubits, depth 10",100,exact,0.0348,3,,pass,0.45.1
+qvd,"clifford energy 1000 qubits, depth 10",1000,exact,0.3965,3,pauli_propagation,pass,0.1.23
+default.clifford,"clifford energy 1000 qubits, depth 10",1000,exact,0.4315,3,,pass,0.45.1
+qvd,"clifford+t 24 qubits, 16 T",24,10000,0.0381,3,near_clifford,pass,0.1.23
+lightning.qubit,"clifford+t 24 qubits, 16 T",24,10000,8.6466,3,,pass,0.45.0
+default.qubit,"clifford+t 24 qubits, 16 T",24,10000,91.1466,3,,pass,0.45.1
+qvd,"noisy clifford+t 10 qubits, 4 T",10,10000,0.0213,3,near_clifford,pass,0.1.23
+default.mixed,"noisy clifford+t 10 qubits, 4 T",10,10000,28.8389,3,,pass,0.45.1

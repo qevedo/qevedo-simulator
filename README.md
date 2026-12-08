@@ -42,9 +42,9 @@ random and Clifford+T circuits of 20–26 qubits and 1.1–3.0× faster than
 Stim's `stimcirq` sampler on GHZ, teleportation and noisy repetition-code
 circuits, all through the same interface. PennyLane QNodes run on the device
 `qml.device("qevedo.simulator")` (`qevedo.simulator.pennylane`): exact
-VQE energies 24–37× faster than `lightning.qubit` at 20–24 qubits,
-gradients by adjoint differentiation level with Lightning's at 12 qubits
-and 3.5× faster at 20, GHZ sampling 10–12× faster than `default.clifford`,
+VQE energies 25–41× faster than `lightning.qubit` at 20–24 qubits,
+gradients by adjoint differentiation 3.0× faster at 20 qubits (slower than
+Lightning's at 12 and 16), GHZ sampling 10–11× faster than `default.clifford`,
 and Clifford+T and noisy circuits that PennyLane's own devices need a full
 state vector or density matrix for (details below). Other circuits too large
 for a state vector run on a matrix product state backend, exact while the
@@ -449,22 +449,25 @@ checked against an exact reference):
 
 | Case | Qubits | Shots | Qevedo | lightning.qubit 0.45 | default.clifford | default.qubit / default.mixed |
 |---|---|---|---|---|---|---|
-| VQE energy, Ising H | 24 | exact | **1.06 s** | 38.9 s | — | 62.2 s |
-| VQE gradient, 72 parameters | 12 | exact | 0.0106 s (adjoint) | **0.0102 s** (adjoint) | — | 0.0656 s (backprop) |
-| VQE gradient, 160 parameters | 20 | exact | **0.430 s** (adjoint) | 1.489 s (adjoint) | — | 9.29 s (backprop) |
-| GHZ, `qml.counts()` | 1000 | 10,000 | **0.109 s** | — | 1.049 s | — |
-| Clifford energy, depth 10 | 1000 | exact | **0.325 s** | — | 0.380 s | — |
-| Clifford+T, 16 T, `<Z>` per wire | 24 | 10,000 | **0.0345 s** | 8.29 s (exact) | — | 65.8 s |
-| noisy Clifford+T, 4 T | 10 | 10,000 | **0.0120 s** | — | — | 22.9 s (exact, default.mixed) |
+| VQE energy, Ising H | 24 | exact | **0.943 s** | 38.6 s | — | 66.2 s |
+| VQE gradient, 72 parameters | 12 | exact | 0.0120 s (adjoint) | **0.0084 s** (adjoint) | — | 0.0643 s (backprop) |
+| VQE gradient, 160 parameters | 20 | exact | **0.432 s** (adjoint) | 1.279 s (adjoint) | — | 9.15 s (backprop) |
+| VJP of 16 outputs, `device_vjp=True` | 16 | exact | 0.0611 s (adjoint) | **0.0511 s** (adjoint) | — | 0.4545 s (backprop) |
+| GHZ, `qml.counts()` | 1000 | 10,000 | **0.142 s** | — | 1.555 s | — |
+| Clifford energy, depth 10 | 1000 | exact | **0.397 s** | — | 0.432 s | — |
+| Clifford+T, 16 T, `<Z>` per wire | 24 | 10,000 | **0.0381 s** | 8.65 s (exact) | — | 91.1 s |
+| noisy Clifford+T, 4 T | 10 | 10,000 | **0.0213 s** | — | — | 28.8 s (exact, default.mixed) |
 
-All 10 cases are in the [benchmarks README](benchmarks/README.md#pennylane-qnodes-qmldeviceqevedosimulator).
-Weaknesses: at 12 qubits gradients are level with Lightning's adjoint
-(1.04× slower), since PennyLane's tape handling dominates both and the
+All 11 cases are in the [benchmarks README](benchmarks/README.md#pennylane-qnodes-qmldeviceqevedosimulator).
+Weaknesses: at 12 qubits gradients are slower than Lightning's adjoint
+(0.70× in the recorded best-of-3 run; millisecond rows move by tens of
+percent between runs on the VM), and so is the 16-qubit device VJP
+(0.84×), since PennyLane's tape handling dominates both and the
 device computes derivatives in a second call after the forward run (a QNode
 with `grad_on_execution=True` gets both from one call, which makes plain
 evaluations with trainable parameters slower); `qml.var`, `qml.probs` and
 `qml.state` are differentiated by parameter shift. Exact Clifford energies
-are level with `default.clifford` (0.92× at 100 qubits, 1.17× at 1000),
+are level with `default.clifford` (0.91× at 100 qubits, 1.09× at 1000),
 since building the tape in PennyLane takes most of either device's time.
 Mid-circuit measurements are deferred by PennyLane (extra qubits) rather
 than run as feedback; noise needs shots. In the tests, every gate family

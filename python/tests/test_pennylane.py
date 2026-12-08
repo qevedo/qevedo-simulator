@@ -495,6 +495,86 @@ def test_adjoint_random_circuits_and_result_shapes():
         np.testing.assert_allclose(np.array(mine[0], dtype=float), np.array(theirs[0], dtype=float), atol=1e-10)
 
 
+def test_device_vjp_matches_backprop_and_default_qubit():
+    # device_vjp=True: PennyLane asks the device for vector-Jacobian
+    # products, which the device computes with one backward state for all
+    # observables (sum_m dy_m O_m) instead of one per observable.
+    rng = np.random.default_rng(12)
+    wires = [3, "b", 0, "d", 7, 1]
+    layers = rng.uniform(-np.pi, np.pi, (2, 6, 3))
+
+    def circuit(x):
+        for layer in range(2):
+            for i, w in enumerate(wires):
+                qml.RX(layers[layer, i, 0] + x[i], w)
+                qml.RY(layers[layer, i, 1] * x[(i + 1) % 6], w)
+                qml.RZ(layers[layer, i, 2], w)
+            for a, b in zip(wires, wires[1:]):
+                qml.CNOT([a, b])
+            qml.CRY(x[layer], [wires[1], wires[4]])
+            qml.IsingZZ(x[2 + layer], [wires[0], wires[5]])
+        return (
+            qml.expval(0.6 * qml.Z(3) @ qml.Z("b") - 1.1 * qml.X(0) + 0.3 * qml.Y("d") @ qml.X(7) + 0.5),
+            *[qml.expval(qml.Z(w)) for w in wires],
+            qml.expval(qml.Hadamard(1)),
+        )
+
+    x = qml.numpy.array(rng.uniform(-1, 1, 6), requires_grad=True)
+    dev = QevedoDevice(wires=wires)
+    ours = qml.QNode(circuit, dev, diff_method="adjoint", device_vjp=True)
+    ref = qml.QNode(circuit, qml.device("default.qubit", wires=wires), diff_method="backprop")
+    weights = rng.normal(size=8)
+
+    def cost(f):
+        return lambda x: qml.math.sum(qml.math.stack(f(x)) * weights)
+
+    expected = qml.grad(cost(ref))(x)
+    assert np.abs(expected).max() > 1e-2
+    calls = []
+    compute_vjp = dev.compute_vjp
+    dev.compute_vjp = lambda *args, **kwargs: calls.append(1) or compute_vjp(*args, **kwargs)
+    np.testing.assert_allclose(qml.grad(cost(ours))(x), expected, atol=1e-10)
+    assert calls and dev.last_methods == ["statevector", "adjoint"]
+    np.testing.assert_allclose(qml.jacobian(lambda x: qml.math.stack(ours(x)))(x),
+                               qml.jacobian(lambda x: qml.math.stack(ref(x)))(x), atol=1e-10)
+
+    # The device method itself, against default.qubit's adjoint VJP: plain
+    # cotangents, zero ones, one measurement, and batched cotangents.
+    tape = qml.workflow.construct_tape(ours)(x)
+    config = dev.setup_execution_config(qml.devices.ExecutionConfig(gradient_method="adjoint"), tape)
+    assert dev.supports_vjp(config, tape)
+    tapes, _ = dev.preprocess_transforms(config)([tape])
+    tapes = [t.copy() for t in tapes]
+    for t in tapes:
+        t.trainable_params = list(range(len(t.get_parameters(trainable_only=False, operations_only=True))))
+    single = tapes[0].copy(measurements=tapes[0].measurements[:1])
+    # The copy makes the observable's coefficients trainable again, where
+    # default.qubit's adjoint misassigns columns: operations only.
+    single.trainable_params = list(tapes[0].trainable_params)
+    dq = qml.device("default.qubit")
+    dq_config = qml.devices.ExecutionConfig(gradient_method="adjoint")
+    for batch, dys in [
+        ([tapes[0]], [tuple(weights)]),
+        ([tapes[0]], [tuple(np.zeros(8))]),
+        ([single], [np.float64(-0.8)]),
+        ([tapes[0], single], [tuple(rng.normal(size=8)), np.float64(1.7)]),
+        ([tapes[0]], [tuple(rng.normal(size=(8, 3)))]),
+        ([single], [rng.normal(size=4)]),
+    ]:
+        dev.last_methods = []
+        mine = dev.compute_vjp(batch, dys, config)
+        theirs = dq.compute_vjp(batch, dys, dq_config)
+        assert len(mine) == len(theirs)
+        for a, b in zip(mine, theirs):
+            assert np.shape(a) == np.shape(b)
+            np.testing.assert_allclose(np.array(a, dtype=float), np.array(b, dtype=float), atol=1e-10)
+        assert all(m == "adjoint" for m in dev.last_methods)
+    results, vjps = dev.execute_and_compute_vjp([tapes[0]], [tuple(weights)], config)
+    np.testing.assert_allclose(np.array(results[0], dtype=float), np.array(dq.execute([tapes[0]])[0], dtype=float), atol=1e-12)
+    np.testing.assert_allclose(np.array(vjps[0], dtype=float),
+                               np.array(dq.compute_vjp([tapes[0]], [tuple(weights)], dq_config)[0], dtype=float), atol=1e-10)
+
+
 def test_adjoint_values_equal_the_forward_values():
     wires = 6
     rng = np.random.default_rng(8)

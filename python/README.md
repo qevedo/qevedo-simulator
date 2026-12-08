@@ -311,6 +311,9 @@ qml.set_shots(energy, 1000)(...)                                   # sampled
   `"best"`. Derivatives are computed after the forward run;
   `qml.QNode(..., grad_on_execution=True)` gets values and derivatives from
   one call (faster gradients of small circuits, slower plain evaluations).
+  `qml.QNode(..., device_vjp=True)` gets vector-Jacobian products from the
+  device: one backward pass for any number of expectation values, as for
+  a model with one output per wire trained through a scalar loss.
 - Options: `seed`, `method`, `precision`, `max_bond_dimension`,
   `truncation_threshold`, `threads`, `propagation_above`,
   `max_statevector_qubits`, `min_abs_coefficient`, `max_terms`.

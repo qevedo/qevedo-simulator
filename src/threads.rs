@@ -148,6 +148,34 @@ pub fn pool(placement: &Placement) -> rayon::ThreadPool {
     builder.build().expect("failed to build the thread pool")
 }
 
+/// The pool for `placement`, built on first use and kept for the life of
+/// the process, so that later calls with the same placement reuse its
+/// threads.
+///
+/// Building a pool reads the topology from sysfs (two files per CPU) and
+/// starts and later joins one thread per worker: 0.10-0.15 ms per call on
+/// a 4-vCPU VM, measured from Python on a 12-qubit expectation value whose
+/// whole computation takes about 0.6 ms. A framework that makes many
+/// small calls (a PennyLane gradient, an optimizer loop) pays it on every
+/// one. Idle rayon workers sleep, so a kept pool costs only its threads'
+/// stacks; the cache holds one pool per distinct placement asked for.
+/// The Python package uses it for expectation values and gradients only:
+/// near-Clifford sampling ran 10-15% slower on a kept pool than on a fresh
+/// one (24 qubits, 10,000 shots, about 10 ms a call).
+pub fn shared_pool(placement: &Placement) -> std::sync::Arc<rayon::ThreadPool> {
+    use std::sync::{Arc, Mutex};
+    static POOLS: Mutex<Vec<(Placement, Arc<rayon::ThreadPool>)>> = Mutex::new(Vec::new());
+    let mut pools = POOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, pool)) = pools.iter().find(|(p, _)| p == placement) {
+        return Arc::clone(pool);
+    }
+    let built = Arc::new(pool(placement));
+    pools.push((placement.clone(), Arc::clone(&built)));
+    built
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +184,20 @@ mod tests {
     fn parses_cpu_lists() {
         assert_eq!(parse_cpu_list("0-3,8,10-11\n"), vec![0, 1, 2, 3, 8, 10, 11]);
         assert_eq!(parse_cpu_list(""), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn shared_pools_are_reused_per_placement() {
+        let two = Placement::Unpinned { threads: 2 };
+        let a = shared_pool(&two);
+        let b = shared_pool(&two);
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert_eq!(a.current_num_threads(), 2);
+        let three = shared_pool(&Placement::Unpinned { threads: 3 });
+        assert!(!std::sync::Arc::ptr_eq(&a, &three));
+        assert_eq!(three.current_num_threads(), 3);
+        // Work runs on the pool's own threads, nested or not.
+        assert_eq!(a.install(rayon::current_num_threads), 2);
+        assert_eq!(a.install(|| three.install(rayon::current_num_threads)), 3);
     }
 }

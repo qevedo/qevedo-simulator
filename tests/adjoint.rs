@@ -305,3 +305,82 @@ fn one_and_two_qubits() {
         }
     }
 }
+
+#[test]
+fn observable_and_derivative_passes_on_lane_and_block_qubits() {
+    // 15 qubits is 8192 blocks of four amplitudes, so the expectation,
+    // `O psi` and one-qubit derivative passes each split into several
+    // parallel chunks. Qubits 0 and 1 are lane bits, the rest block bits;
+    // every qubit carries RX, RY, RZ, P and U parameters, and the
+    // observables mix all-Z strings (the diagonal part) with X and Y on
+    // lane and block bits, so every `x & 3` group of strings is used.
+    let n = 15;
+    let mut rng = common::rng(20261208);
+    let angle = |rng: &mut dyn rand::Rng| (rng.random::<f64>() * 2.0 - 1.0) * 3.0;
+    let mut circuit = Circuit::new(n);
+    for q in 0..n {
+        circuit.h(q);
+    }
+    for layer in 0..2 {
+        for q in 0..n {
+            match (q + layer) % 5 {
+                0 => circuit.rx(angle(&mut rng), q),
+                1 => circuit.ry(angle(&mut rng), q),
+                2 => circuit.rz(angle(&mut rng), q),
+                3 => circuit.p(angle(&mut rng), q),
+                _ => circuit.gate(
+                    Gate::U(angle(&mut rng), angle(&mut rng), angle(&mut rng)),
+                    &[q],
+                ),
+            };
+        }
+        for q in 0..n - 1 {
+            circuit.cx(q, q + 1);
+        }
+    }
+    let mut ising: Observable = (0..n - 1)
+        .map(|q| (1.0, vec![(q, 'Z'), (q + 1, 'Z')]))
+        .collect();
+    ising.extend((0..n).map(|q| (0.7, vec![(q, 'X')])));
+    let mixed: Observable = vec![
+        (0.7, vec![(0, 'Y'), (1, 'X'), (14, 'Z')]),
+        (-1.3, vec![(1, 'Y'), (9, 'Y')]),
+        (0.4, vec![(0, 'Z'), (5, 'Z'), (13, 'Z')]),
+        (0.9, vec![(2, 'X'), (3, 'Y')]),
+        (-0.2, vec![(1, 'Z'), (3, 'X'), (0, 'X')]),
+        (0.3, vec![(0, 'Y'), (1, 'Y'), (7, 'Y'), (12, 'X')]),
+        (0.5, vec![]),
+    ];
+    let observables = vec![ising, mixed];
+    let requested = all_parameters(&circuit);
+    assert_eq!(requested.len(), 2 * n + 2 * 3 * 2);
+    let values_only = gradient(&circuit, &[], &observables).unwrap();
+    let full = gradient(&circuit, &requested, &observables).unwrap();
+    let h = 1e-5;
+    for (m, observable) in observables.iter().enumerate() {
+        let value = reference_value(&circuit, observable);
+        assert!(
+            (full.values[m] - value).abs() < 1e-12,
+            "observable {m}: {} against {value}",
+            full.values[m]
+        );
+        assert_eq!(values_only.values[m], full.values[m]);
+        let mut largest = 0.0f64;
+        for (column, &(index, k)) in requested.iter().enumerate() {
+            let plus = reference_value(&shifted(&circuit, index, k, h), observable);
+            let minus = reference_value(&shifted(&circuit, index, k, -h), observable);
+            let fd = (plus - minus) / (2.0 * h);
+            let got = full.jacobian[m][column];
+            largest = largest.max(fd.abs());
+            assert!(
+                (got - fd).abs() < 1e-7,
+                "observable {m} instruction {index} parameter {k}: {got} against {fd}"
+            );
+        }
+        // The derivatives are not all (near) zero, so the check has teeth.
+        assert!(
+            largest > 1e-3,
+            "observable {m}: largest derivative {largest}"
+        );
+    }
+}

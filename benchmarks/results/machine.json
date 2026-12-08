@@ -138,6 +138,6 @@
       "stim": "1.16.0",
       "numpy": "2.5.5"
     },
-    "notes": "pennylane.csv by benchmarks/bench_pennylane.py: the same QNode on each device through qml.QNode (qevedo.simulator with threads = 4, default.qubit, lightning.qubit with OpenMP on all cores, default.clifford, default.mixed), PennyLane's tape construction and preprocessing included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.22 built for x86-64-v3 (the wheels' instruction set); the 2026-12-06 rerun added the 20-qubit gradient case and runs Qevedo's gradients with diff_method='adjoint'."
+    "notes": "pennylane.csv by benchmarks/bench_pennylane.py: the same QNode on each device through qml.QNode (qevedo.simulator with threads = 4, default.qubit, lightning.qubit with OpenMP on all cores, default.clifford, default.mixed), PennyLane's tape construction and preprocessing included, best of 3, a run over 120 s recorded once (runs = 1); check column as in the script's docstring. qevedo-simulator 0.1.23 built for x86-64-v3 (the wheels' instruction set); the 2026-12-06 rerun added the 20-qubit gradient case and runs Qevedo's gradients with diff_method='adjoint'; the 2026-12-08 rerun added the 16-output VJP case (device_vjp=True). pennylane_before_after.csv by benchmarks/compare_pennylane_builds.py: Qevedo only, 0.1.22 and 0.1.23 wheels in separate venvs, a fresh process per build and round, random order, 10 rounds, best of 3 calls each."
   }
 }

@@ -110,38 +110,6 @@ pub fn derivative(gate: &Gate, k: usize) -> Option<Matrix> {
     Some(Matrix::new(entries))
 }
 
-/// `2 Re <a|b>` for two states in the same layout. The blocked layout puts
-/// each amplitude's real and imaginary parts at the same offsets in both
-/// buffers, and `Re(conj(a) b) = a.re b.re + a.im b.im`, so this is the dot
-/// product of the raw buffers. Eight accumulators per chunk: a single one
-/// makes the sum latency-bound (about 2 ns per term against 0.3).
-fn real_dot_twice(a: &StateVector<f64>, b: &StateVector<f64>) -> f64 {
-    debug_assert_eq!(a.layout(), b.layout());
-    let total: f64 = a
-        .raw()
-        .par_chunks(1 << 14)
-        .zip(b.raw().par_chunks(1 << 14))
-        .map(|(x, y)| {
-            let mut acc = [0.0f64; 8];
-            let mut xs = x.chunks_exact(8);
-            let mut ys = y.chunks_exact(8);
-            for (x8, y8) in (&mut xs).zip(&mut ys) {
-                for j in 0..8 {
-                    acc[j] += x8[j] * y8[j];
-                }
-            }
-            let tail: f64 = xs
-                .remainder()
-                .iter()
-                .zip(ys.remainder())
-                .map(|(p, q)| p * q)
-                .sum();
-            acc.iter().sum::<f64>() + tail
-        })
-        .sum();
-    2.0 * total
-}
-
 /// `2 Re <lambda| D |psi>` for a matrix `D` on `qubits` (index bit j =
 /// `qubits[j]`), in one read of both states: no copy of `psi`, no write.
 /// Taking a derivative as copy, apply and dot moves six state-sized
@@ -156,6 +124,9 @@ fn real_dot_matrix_twice(
     qubits: &[usize],
     psi: &StateVector<f64>,
 ) -> f64 {
+    if let [q] = *qubits {
+        return 2.0 * one_qubit_dot(lambda, matrix, q, psi);
+    }
     let k = qubits.len();
     let dim = 1usize << k;
     let entries: Vec<(usize, usize, C64)> = (0..dim)
@@ -247,6 +218,100 @@ fn real_dot_matrix_twice(
     2.0 * total
 }
 
+/// `sum_(g in 0..count) f(start, end)` over ranges of `chunk` items, in
+/// parallel only when there is more than one chunk: below that, handing
+/// the work to the pool costs more than the work (a 12-qubit state is 1024
+/// blocks).
+fn sum_ranges(count: usize, chunk: usize, f: impl Fn(usize, usize) -> f64 + Sync) -> f64 {
+    if count <= chunk {
+        return f(0, count);
+    }
+    (0..count.div_ceil(chunk))
+        .into_par_iter()
+        .map(|c| f(c * chunk, ((c + 1) * chunk).min(count)))
+        .sum()
+}
+
+/// `Re <lambda| D |psi>` for a one-qubit matrix `D` (row-major `d00, d01,
+/// d10, d11`) on qubit `q`: the derivative of every one-qubit gate (`RX`,
+/// `RY`, `RZ`, `P`, `U`), so most of a variational circuit's parameters.
+///
+/// The general loop of [`real_dot_matrix_twice`] spent 3.7 ns per amplitude
+/// on `RY` at 16 qubits (an `apply` of the same gate takes 0.6): per group
+/// it rebuilt the base index bit by bit, walked a `Vec` of entries and
+/// bounds-checked eight slices. Here the pair of amplitudes `(0, 1)` on `q`
+/// is fixed, so each lane computes `D p` for both rows with the four
+/// entries as constants, on fixed-size arrays the compiler keeps in
+/// registers.
+///
+/// - `q` a block bit (`q >= 2`): the pair is lane `j` of blocks `b` and
+///   `b + 2^(q-2)`, so the inner loop is the four lanes of two blocks.
+/// - `q` a lane bit (`q < 2`): the pair is lanes `j` and `j ^ 2^q` of one
+///   block, so each lane takes `c0[j] p[j] + c1[j] p[j ^ m]`, with `c0`
+///   the diagonal entry of lane `j`'s row and `c1` the other one.
+fn one_qubit_dot(lambda: &StateVector<f64>, d: &Matrix, q: usize, psi: &StateVector<f64>) -> f64 {
+    debug_assert_eq!(lambda.layout(), psi.layout());
+    let e = d.entries();
+    let (l, p) = (lambda.raw(), psi.raw());
+    let lane_bits = <f64 as Real>::LANE_BITS as usize;
+    const BLOCK: usize = 8;
+    if q >= lane_bits {
+        let shift = q - lane_bits;
+        let stride = 1usize << shift;
+        let [d00, d01, d10, d11] = [e[0], e[1], e[2], e[3]];
+        let range = |start: usize, end: usize| -> f64 {
+            let mut acc = [0.0f64; 4];
+            for g in start..end {
+                // Block pair g: a zero bit inserted at `shift`.
+                let b0 = ((g >> shift) << (shift + 1)) | (g & (stride - 1));
+                let b1 = b0 | stride;
+                let l0: &[f64; BLOCK] = l[b0 * BLOCK..][..BLOCK].try_into().unwrap();
+                let l1: &[f64; BLOCK] = l[b1 * BLOCK..][..BLOCK].try_into().unwrap();
+                let p0: &[f64; BLOCK] = p[b0 * BLOCK..][..BLOCK].try_into().unwrap();
+                let p1: &[f64; BLOCK] = p[b1 * BLOCK..][..BLOCK].try_into().unwrap();
+                for j in 0..4 {
+                    let (ar, ai, br, bi) = (p0[j], p0[4 + j], p1[j], p1[4 + j]);
+                    // Row 0 and row 1 of D p, then Re(conj(l) . D p).
+                    let r0 = d00.re * ar - d00.im * ai + d01.re * br - d01.im * bi;
+                    let i0 = d00.re * ai + d00.im * ar + d01.re * bi + d01.im * br;
+                    let r1 = d10.re * ar - d10.im * ai + d11.re * br - d11.im * bi;
+                    let i1 = d10.re * ai + d10.im * ar + d11.re * bi + d11.im * br;
+                    acc[j] += l0[j] * r0 + l0[4 + j] * i0 + l1[j] * r1 + l1[4 + j] * i1;
+                }
+            }
+            acc.iter().sum()
+        };
+        return sum_ranges(psi.blocks() / 2, 1 << 10, range);
+    }
+    // Lane qubit. States of fewer than four amplitudes are padded to one
+    // block with zeros, and a padding lane's partner is a padding lane, so
+    // the padding adds nothing.
+    let m = 1usize << q;
+    let mut c0 = [C64::new(0.0, 0.0); 4];
+    let mut c1 = [C64::new(0.0, 0.0); 4];
+    for j in 0..4 {
+        let bit = (j >> q) & 1;
+        c0[j] = e[bit * 2 + bit];
+        c1[j] = e[bit * 2 + (1 - bit)];
+    }
+    let range = |start: usize, end: usize| -> f64 {
+        let mut acc = [0.0f64; 4];
+        for b in start..end {
+            let lb: &[f64; BLOCK] = l[b * BLOCK..][..BLOCK].try_into().unwrap();
+            let pb: &[f64; BLOCK] = p[b * BLOCK..][..BLOCK].try_into().unwrap();
+            for j in 0..4 {
+                let (ar, ai) = (pb[j], pb[4 + j]);
+                let (br, bi) = (pb[j ^ m], pb[4 + (j ^ m)]);
+                let r = c0[j].re * ar - c0[j].im * ai + c1[j].re * br - c1[j].im * bi;
+                let i = c0[j].re * ai + c0[j].im * ar + c1[j].re * bi + c1[j].im * br;
+                acc[j] += lb[j] * r + lb[4 + j] * i;
+            }
+        }
+        acc.iter().sum()
+    };
+    sum_ranges(psi.blocks(), 1 << 11, range)
+}
+
 /// The physical offsets of amplitude `i`'s real and imaginary parts in a
 /// state with the identity layout.
 #[inline]
@@ -256,35 +321,49 @@ fn offsets(i: usize) -> (usize, usize) {
     (re, re + lanes)
 }
 
-/// `O |psi>` for a Pauli sum `O`, into a new state with `psi`'s (identity)
-/// layout. A string `P = i^(#Y) X^x Z^z` (with `Y = iXZ`) maps `|k>` to
+/// A Pauli sum prepared for block-wise evaluation on a state in the
+/// identity layout.
+///
+/// A string `P = i^(#Y) X^x Z^z` (with `Y = iXZ`) maps `|k>` to
 /// `i^(#Y) (-1)^|k & z| |k ^ x>`, so amplitude `j` of `P psi` is
-/// `i^(#Y) (-1)^|(j ^ x) & z| psi_(j ^ x)`. Each output block of four
-/// amplitudes (`j = 4b + lane`) sums every string's contribution once:
-/// the source is block `b ^ (x >> 2)` at lane `lane ^ (x & 3)`, and the
-/// sign splits into a block part and a lane part, so the inner loop is over
-/// four lanes with a per-string table of lane signs.
-fn apply_observable(
-    psi: &StateVector<f64>,
-    observable: &Observable,
-) -> std::io::Result<StateVector<f64>> {
-    let n = psi.num_qubits();
-    let mut out = StateVector::<f64>::zero(n)?;
-    let lanes = <f64 as Real>::LANES;
-    let lane_bits = <f64 as Real>::LANE_BITS;
-    let lane_mask = lanes - 1;
-    // Per string: coefficient times i^(#Y), the block parts of x and z, the
-    // source lane of each output lane and its lane sign.
-    struct Term {
-        c: C64,
-        xb: usize,
-        zb: usize,
-        source: [usize; 4],
-        sign: [f64; 4],
-    }
-    let terms: Vec<Term> = observable
-        .iter()
-        .map(|(c, factors)| {
+/// `i^(#Y) (-1)^|(j ^ x) & z| psi_(j ^ x)`. With `j = 4b + lane`, the source
+/// is block `b ^ (x >> 2)` at lane `lane ^ (x & 3)`, and the sign splits
+/// into a block part (the parity of `(b ^ (x >> 2)) & (z >> 2)`) and a lane
+/// part, which is folded into the term's coefficients once.
+///
+/// The first version kept one list of strings and read each source lane
+/// through a per-string table (`src[t.source[lane]]`), a gather the
+/// compiler could not vectorise: building `O psi` cost as much as the whole
+/// forward pass (20 qubits, 39 Ising terms: 31 ms against 30). Here the
+/// strings are grouped by `x & 3`, so each group's lane permutation is a
+/// constant, and the strings with `x = 0` (all-Z, the diagonal part, half
+/// of an Ising or chemistry Hamiltonian) are summed first into one real
+/// diagonal per block, applied with a single complex-by-real product.
+struct BlockObservable {
+    /// Strings with `x = 0`: block part of `z` and the lane signs times
+    /// the (real) coefficient.
+    diagonal: Vec<(usize, [f64; 4])>,
+    /// The other strings by `x & 3`: block parts of `x` and `z`, and the
+    /// real and imaginary parts of coefficient times `i^(#Y)` times the
+    /// lane sign.
+    flips: [Vec<FlipTerm>; 4],
+}
+
+struct FlipTerm {
+    xb: usize,
+    zb: usize,
+    re: [f64; 4],
+    im: [f64; 4],
+}
+
+impl BlockObservable {
+    fn new(observable: &Observable) -> BlockObservable {
+        let lanes = <f64 as Real>::LANES;
+        let lane_bits = <f64 as Real>::LANE_BITS;
+        let lane_mask = lanes - 1;
+        let mut diagonal = Vec::new();
+        let mut flips: [Vec<FlipTerm>; 4] = Default::default();
+        for (c, factors) in observable {
             let (mut x, mut z, mut ys) = (0usize, 0usize, 0u32);
             for &(q, letter) in factors {
                 match letter {
@@ -302,54 +381,142 @@ fn apply_observable(
                 C64::new(0.0, 1.0),
                 C64::new(-1.0, 0.0),
                 C64::new(0.0, -1.0),
-            ][(ys % 4) as usize];
-            let mut source = [0; 4];
-            let mut sign = [1.0; 4];
-            for lane in 0..lanes {
-                source[lane] = lane ^ (x & lane_mask);
-                if (source[lane] & z & lane_mask).count_ones() & 1 == 1 {
-                    sign[lane] = -1.0;
-                }
-            }
-            Term {
-                c: phase * *c,
-                xb: x >> lane_bits,
-                zb: z >> lane_bits,
-                source,
-                sign,
-            }
-        })
-        .collect();
-    let source = psi.raw();
-    let block = 2 * lanes;
-    // States of fewer than four amplitudes are padded to one block. Since
-    // `x < 2^n`, a padding lane's source is a padding lane, zero in `psi`,
-    // so the padding stays zero.
-    out.raw_mut()
-        .par_chunks_mut(block)
-        .with_min_len(1 << 10)
-        .enumerate()
-        .for_each(|(b, data)| {
-            let (mut re, mut im) = ([0.0f64; 4], [0.0f64; 4]);
-            for t in terms.iter() {
-                let sb = b ^ t.xb;
-                let flip = if (sb & t.zb).count_ones() & 1 == 1 {
+            ][(ys % 4) as usize]
+                * *c;
+            // The lane part of the sign, at the source lane of each output
+            // lane.
+            let xl = x & lane_mask;
+            let sign = |lane: usize| -> f64 {
+                if ((lane ^ xl) & z & lane_mask).count_ones() & 1 == 1 {
                     -1.0
                 } else {
                     1.0
-                };
-                let src = &source[sb * block..sb * block + block];
-                for lane in 0..4 {
-                    let s = t.sign[lane] * flip;
-                    let (pr, pi) = (src[t.source[lane]] * s, src[4 + t.source[lane]] * s);
-                    re[lane] += t.c.re * pr - t.c.im * pi;
-                    im[lane] += t.c.re * pi + t.c.im * pr;
                 }
+            };
+            let (xb, zb) = (x >> lane_bits, z >> lane_bits);
+            if x == 0 && phase.im == 0.0 {
+                diagonal.push((zb, std::array::from_fn(|lane| phase.re * sign(lane))));
+            } else {
+                flips[xl].push(FlipTerm {
+                    xb,
+                    zb,
+                    re: std::array::from_fn(|lane| phase.re * sign(lane)),
+                    im: std::array::from_fn(|lane| phase.im * sign(lane)),
+                });
             }
-            data[..4].copy_from_slice(&re);
-            data[4..].copy_from_slice(&im);
-        });
+        }
+        BlockObservable { diagonal, flips }
+    }
+
+    /// Block `b` of `O psi`, as (real parts, imaginary parts) of its four
+    /// lanes, from `psi`'s raw blocked data.
+    #[inline(always)]
+    fn block(&self, source: &[f64], b: usize) -> ([f64; 4], [f64; 4]) {
+        const BLOCK: usize = 8;
+        let own: &[f64; BLOCK] = source[b * BLOCK..][..BLOCK].try_into().unwrap();
+        let mut d = [0.0f64; 4];
+        for &(zb, sign) in &self.diagonal {
+            let flip = parity_sign(b & zb);
+            for lane in 0..4 {
+                d[lane] += flip * sign[lane];
+            }
+        }
+        let mut re: [f64; 4] = std::array::from_fn(|lane| d[lane] * own[lane]);
+        let mut im: [f64; 4] = std::array::from_fn(|lane| d[lane] * own[4 + lane]);
+        flip_terms::<0>(&self.flips[0], source, b, &mut re, &mut im);
+        flip_terms::<1>(&self.flips[1], source, b, &mut re, &mut im);
+        flip_terms::<2>(&self.flips[2], source, b, &mut re, &mut im);
+        flip_terms::<3>(&self.flips[3], source, b, &mut re, &mut im);
+        (re, im)
+    }
+}
+
+/// `+1.0` or `-1.0` by the parity of `bits`.
+#[inline(always)]
+fn parity_sign(bits: usize) -> f64 {
+    1.0 - 2.0 * (bits.count_ones() & 1) as f64
+}
+
+/// Add the strings of one `x & 3` group to block `b` of `O psi`: the lane
+/// permutation `lane ^ XL` is a constant, so the loads become shuffles.
+#[inline(always)]
+fn flip_terms<const XL: usize>(
+    terms: &[FlipTerm],
+    source: &[f64],
+    b: usize,
+    re: &mut [f64; 4],
+    im: &mut [f64; 4],
+) {
+    const BLOCK: usize = 8;
+    for t in terms {
+        let sb = b ^ t.xb;
+        let src: &[f64; BLOCK] = source[sb * BLOCK..][..BLOCK].try_into().unwrap();
+        let flip = parity_sign(sb & t.zb);
+        for lane in 0..4 {
+            let (pr, pi) = (src[lane ^ XL] * flip, src[4 + (lane ^ XL)] * flip);
+            re[lane] += t.re[lane] * pr - t.im[lane] * pi;
+            im[lane] += t.re[lane] * pi + t.im[lane] * pr;
+        }
+    }
+}
+
+/// Blocks per parallel task in the observable passes (12 qubits is one
+/// task, run on the calling thread).
+const OBSERVABLE_CHUNK: usize = 1 << 10;
+
+/// `O |psi>` for a Pauli sum `O`, into a new state with `psi`'s (identity)
+/// layout, block by block (see [`BlockObservable`]).
+fn apply_observable(
+    psi: &StateVector<f64>,
+    observable: &Observable,
+) -> std::io::Result<StateVector<f64>> {
+    let n = psi.num_qubits();
+    let mut out = StateVector::<f64>::zero(n)?;
+    let prepared = BlockObservable::new(observable);
+    let source = psi.raw();
+    const BLOCK: usize = 8;
+    // States of fewer than four amplitudes are padded to one block. Since
+    // `x < 2^n`, a padding lane's source is a padding lane, zero in `psi`,
+    // so the padding stays zero.
+    let fill = |first: usize, data: &mut [f64]| {
+        for (i, block) in data.chunks_exact_mut(BLOCK).enumerate() {
+            let (re, im) = prepared.block(source, first + i);
+            block[..4].copy_from_slice(&re);
+            block[4..].copy_from_slice(&im);
+        }
+    };
+    let raw = out.raw_mut();
+    if raw.len() <= OBSERVABLE_CHUNK * BLOCK {
+        fill(0, raw);
+    } else {
+        raw.par_chunks_mut(OBSERVABLE_CHUNK * BLOCK)
+            .enumerate()
+            .for_each(|(c, data)| fill(c * OBSERVABLE_CHUNK, data));
+    }
     Ok(out)
+}
+
+/// `<psi| O |psi>` for a Pauli sum `O`, in one read of `psi` and no write:
+/// each block of `O psi` is formed in registers and dotted with `psi`'s
+/// block at once. For the values-only pass (no parameters requested) this
+/// replaces building `O psi` (a state-sized allocation and write) and
+/// reading both states again for the dot product.
+fn expectation(psi: &StateVector<f64>, observable: &Observable) -> f64 {
+    let prepared = BlockObservable::new(observable);
+    let source = psi.raw();
+    const BLOCK: usize = 8;
+    let range = |start: usize, end: usize| -> f64 {
+        let mut acc = [0.0f64; 4];
+        for b in start..end {
+            let (re, im) = prepared.block(source, b);
+            let own: &[f64; BLOCK] = source[b * BLOCK..][..BLOCK].try_into().unwrap();
+            for lane in 0..4 {
+                acc[lane] += own[lane] * re[lane] + own[4 + lane] * im[lane];
+            }
+        }
+        acc.iter().sum()
+    };
+    sum_ranges(psi.blocks(), OBSERVABLE_CHUNK, range)
 }
 
 /// One gate of the circuit and the derivatives requested of it, taken
@@ -437,12 +604,26 @@ pub fn gradient(
     let mut psi = StateVector::<f64>::zero(n).map_err(|e| e.to_string())?;
     apply_ops(&mut psi, &ops, &options, &mut Stats::default());
 
+    // Values only: no lambdas to keep, so no `O psi` states at all.
+    if !steps
+        .iter()
+        .any(|s| s.as_ref().is_some_and(|s| !s.requests.is_empty()))
+    {
+        let values = observables.iter().map(|o| expectation(&psi, o)).collect();
+        return Ok(Gradient {
+            values,
+            jacobian: vec![Vec::new(); observables.len()],
+        });
+    }
+
     let mut lambdas = Vec::with_capacity(observables.len());
     let mut values = Vec::with_capacity(observables.len());
     for observable in observables {
-        let lambda = apply_observable(&psi, observable).map_err(|e| e.to_string())?;
-        values.push(real_dot_twice(&psi, &lambda) / 2.0);
-        lambdas.push(lambda);
+        // The value by the same pass as without parameters, so a value
+        // does not depend on whether derivatives were asked for (summing
+        // `<psi|lambda>` instead differs in the last bit).
+        values.push(expectation(&psi, observable));
+        lambdas.push(apply_observable(&psi, observable).map_err(|e| e.to_string())?);
     }
     let mut jacobian = vec![vec![0.0; parameters.len()]; observables.len()];
 

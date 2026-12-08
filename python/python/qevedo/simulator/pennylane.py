@@ -73,7 +73,11 @@ Pauli strings once). Circuits with shots, other measurements
 ``"best"``, which is exact too. Derivatives are computed when
 PennyLane asks for them, after the forward run; a QNode with
 ``grad_on_execution=True`` gets values and derivatives from one adjoint
-call instead (faster gradients, slower plain evaluations).
+call instead (faster gradients, slower plain evaluations). A QNode with
+``device_vjp=True`` gets vector-Jacobian products from the device
+(``compute_vjp``): one adjoint pass on ``sum_m dy_m O_m``, a single
+backward state whatever the number of expectation values, where the
+Jacobian carries one per observable.
 """
 
 from __future__ import annotations
@@ -561,9 +565,21 @@ class QevedoDevice(Device):
         results = tuple(self._adjoint(tape) for tape in circuits)
         return tuple(r[0] for r in results), tuple(r[1] for r in results)
 
-    def _adjoint(self, tape: QuantumScript):
-        """Values and Jacobian of one exact tape of Pauli-sum expectation
-        values, by the Rust adjoint pass (``qvd::adjoint``)."""
+    def supports_vjp(self, execution_config: ExecutionConfig | None = None, circuit=None) -> bool:
+        return self.supports_derivatives(execution_config, circuit)
+
+    def compute_vjp(self, circuits, cotangents, execution_config: ExecutionConfig | None = None):
+        return tuple(self._vjp(tape, dy) for tape, dy in zip(circuits, cotangents))
+
+    def execute_and_compute_vjp(self, circuits, cotangents, execution_config: ExecutionConfig | None = None):
+        results = self.execute(circuits, execution_config)
+        return results, tuple(self._vjp(tape, dy) for tape, dy in zip(circuits, cotangents))
+
+    def _adjoint_inputs(self, tape: QuantumScript):
+        """The circuit, the ``(instruction, parameter)`` pairs to
+        differentiate with the Jacobian column of each, and the observables
+        of one exact tape of Pauli-sum expectation values, for
+        ``qvd::adjoint``."""
         if tape.shots:
             raise DeviceError("adjoint differentiation needs exact results (shots=None)")
         _check_adjoint_measurements(tape)
@@ -593,16 +609,55 @@ class QevedoDevice(Device):
                         )
                 index += 1
         observables, constants = _rust_observables(tape, wire_order)
+        return circuit, requests, columns, len(trainable), observables, constants
+
+    def _adjoint(self, tape: QuantumScript):
+        """Values and Jacobian of one exact tape of Pauli-sum expectation
+        values, by the Rust adjoint pass (``qvd::adjoint``)."""
+        circuit, requests, columns, trainable, observables, constants = self._adjoint_inputs(tape)
         if circuit.num_qubits == 0:
             values, partial = [0.0] * len(observables), [[] for _ in observables]
         else:
             values, partial = _adjoint_gradient(circuit, requests, observables, threads=self._threads)
-        jacobian = np.zeros((len(observables), len(trainable)))
+        jacobian = np.zeros((len(observables), trainable))
         if requests:
             jacobian[:, columns] = np.asarray(partial).reshape(len(observables), len(requests))
         self.last_methods.append("adjoint")
         values = tuple(np.float64(v + c) for v, c in zip(values, constants))
         return (values[0] if len(values) == 1 else values), _jacobian_format(jacobian)
+
+    def _vjp(self, tape: QuantumScript, cotangent):
+        """``sum_m cotangent_m d<O_m>/dx`` for one exact tape, by one adjoint
+        pass on the single observable ``sum_m cotangent_m O_m``.
+
+        The Jacobian costs one backward state (``O_m psi``, carried back
+        through the circuit and dotted at every parameter) per measured
+        observable; the derivative is linear in the observable, so a
+        vector-Jacobian product needs only one, whatever the number of
+        expectation values (as Lightning's adjoint VJP). PennyLane asks for
+        it when the QNode has ``device_vjp=True``. Batched cotangents (one
+        row of the Jacobian at a time, e.g. from ``jax.jacobian``) are
+        contracted with the Jacobian instead."""
+        circuit, requests, columns, trainable, observables, _ = self._adjoint_inputs(tape)
+        dy = np.asarray(qml.math.toarray(cotangent), dtype=float)
+        count = len(observables)
+        if dy.size != count:
+            # Batched: (batch,) for one measurement, (measurements, batch)
+            # for several.
+            _, jacobian = self._adjoint(tape)
+            jacobian = np.asarray(jacobian, dtype=float).reshape(count, trainable)
+            rows = dy.reshape(count, -1)
+            return tuple(np.asarray(jacobian.T @ rows))
+        self.last_methods.append("adjoint")
+        weights = dy.reshape(count)
+        combined = [(label, c * w) for terms, w in zip(observables, weights) for label, c in terms if w != 0]
+        vjp = np.zeros(trainable)
+        if requests and combined and circuit.num_qubits:
+            _, partial = _adjoint_gradient(circuit, requests, [combined], threads=self._threads)
+            # Each trainable parameter is one (instruction, parameter)
+            # pair, so the columns are distinct.
+            vjp[columns] = np.asarray(partial[0])
+        return tuple(np.float64(v) for v in vjp)
 
     # -- one tape ---------------------------------------------------------
 

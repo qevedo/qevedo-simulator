@@ -21,6 +21,7 @@ benchmarks/
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
+│   ├── pennylane_before_after.csv the same cases on Qevedo only, two builds interleaved (0.1.22 vs 0.1.23)
 │   ├── mps.csv                 matrix product states: Qevedo vs Qiskit Aer vs quimb
 │   ├── nearclifford.csv        Clifford+T circuits: Qevedo vs Qiskit Aer
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
@@ -39,6 +40,7 @@ benchmarks/
 ├── bench_aer_noise.py          Aer noise models through backend.run against Aer -> aer_noise.csv
 ├── bench_cirq.py               Cirq circuits through cirq.Sampler against Cirq, qsim, Stim -> cirq.csv
 ├── bench_pennylane.py          PennyLane QNodes against default.qubit, Lightning, default.clifford, default.mixed -> pennylane.csv
+├── compare_pennylane_builds.py the same cases, two Qevedo builds interleaved (median of new/old)
 ├── compare_examples.py         the Rust examples of two builds interleaved -> examples_before_after.csv
 ├── compare_mps.py              times Qiskit Aer's and quimb's MPS simulators
 ├── compare_nearclifford.py     times Qiskit Aer's methods on Clifford+T circuits
@@ -307,7 +309,7 @@ simulators run them.
 the tape: Qevedo's device (`threads` = 4), `default.qubit`,
 `lightning.qubit` (OpenMP on all 4 vCPUs), `default.clifford` (Stim) and
 `default.mixed`, each where it can run the case (`pennylane_machine` in
-`machine.json`, 2026-12-06), best of 3. Every result is checked (the `check`
+`machine.json`, 2026-12-08), best of 3. Every result is checked (the `check`
 column): exact energies equal Lightning's to 1e-8 and gradients to 1e-7,
 GHZ counts hold only the two GHZ outcomes with 5σ of half the shots each,
 Clifford energies equal `default.clifford`'s to 1e-9, and sampled `<Z>`
@@ -316,30 +318,39 @@ for the noisy case).
 
 | Case | Qubits | Shots | Qevedo (method) | default.qubit | lightning.qubit 0.45 | default.clifford | default.mixed | Best other / Qevedo |
 |---|---|---|---|---|---|---|---|---|
-| VQE energy, 4 layers, Ising H (39 terms) | 20 | exact | 0.0759 s (state vector) | 2.127 s | 1.802 s | — | — | 23.7× |
-| VQE energy, 4 layers, Ising H (47 terms) | 24 | exact | 1.06 s (state vector) | 62.2 s | 38.9 s | — | — | 36.6× |
-| VQE gradient, 3 layers (72 parameters) | 12 | exact | 0.0106 s (adjoint) | 0.0656 s (backprop) | 0.0102 s (adjoint) | — | — | **0.96×** |
-| VQE gradient, 4 layers (160 parameters) | 20 | exact | 0.430 s (adjoint) | 9.29 s (backprop) | 1.489 s (adjoint) | — | — | 3.5× |
-| GHZ, `qml.counts()` | 100 | 10,000 | 0.0093 s (stabilizer) | — | — | 0.1150 s | — | 12.4× |
-| GHZ, `qml.counts()` | 1000 | 10,000 | 0.109 s (stabilizer) | — | — | 1.049 s | — | 9.6× |
-| Clifford energy, depth 10, Ising H | 100 | exact | 0.0276 s (Pauli propagation) | — | — | 0.0255 s | — | **0.92×** |
-| Clifford energy, depth 10, Ising H | 1000 | exact | 0.325 s (Pauli propagation) | — | — | 0.380 s | — | 1.17× |
-| Clifford+T, 400 gates, 16 T, `<Z>` per wire | 24 | 10,000 | 0.0345 s (near-Clifford) | 65.8 s | 8.29 s (exact) | — | — | 240× |
-| noisy Clifford+T, 4 T, p = 0.001, `<Z>` per wire | 10 | 10,000 | 0.0120 s (near-Clifford) | — | — | — | 22.9 s (exact) | 1911× |
+| VQE energy, 4 layers, Ising H (39 terms) | 20 | exact | 0.0527 s (state vector) | 1.600 s | 1.322 s | — | — | 25.1× |
+| VQE energy, 4 layers, Ising H (47 terms) | 24 | exact | 0.943 s (state vector) | 66.2 s | 38.6 s | — | — | 40.9× |
+| VQE gradient, 3 layers (72 parameters) | 12 | exact | 0.0120 s (adjoint) | 0.0643 s (backprop) | 0.0084 s (adjoint) | — | — | **0.70×** |
+| VQE gradient, 4 layers (160 parameters) | 20 | exact | 0.432 s (adjoint) | 9.15 s (backprop) | 1.279 s (adjoint) | — | — | 3.0× |
+| VJP, 16 `<Z>` outputs, 3 layers (96 parameters), `device_vjp=True` | 16 | exact | 0.0611 s (adjoint) | 0.4545 s (backprop) | 0.0511 s (adjoint) | — | — | **0.84×** |
+| GHZ, `qml.counts()` | 100 | 10,000 | 0.0104 s (stabilizer) | — | — | 0.1061 s | — | 10.2× |
+| GHZ, `qml.counts()` | 1000 | 10,000 | 0.142 s (stabilizer) | — | — | 1.555 s | — | 11.0× |
+| Clifford energy, depth 10, Ising H | 100 | exact | 0.0384 s (Pauli propagation) | — | — | 0.0348 s | — | **0.91×** |
+| Clifford energy, depth 10, Ising H | 1000 | exact | 0.397 s (Pauli propagation) | — | — | 0.432 s | — | 1.09× |
+| Clifford+T, 400 gates, 16 T, `<Z>` per wire | 24 | 10,000 | 0.0381 s (near-Clifford) | 91.1 s | 8.65 s (exact) | — | — | 227× |
+| noisy Clifford+T, 4 T, p = 0.001, `<Z>` per wire | 10 | 10,000 | 0.0213 s (near-Clifford) | — | — | — | 28.8 s (exact) | 1352× |
 
 Exact energies and gradients come from Rust (`qvd::adjoint`): the energy
 from one forward run and one gather per Pauli string, the gradient by
 adjoint differentiation (one forward and one backward pass over the state,
 every derivative), where 0.1.21 returned the state to NumPy (0.321 s at 20
 qubits on 2026-12-04's machine) and differentiated by parameter shift
-(0.549 s for the 12-qubit gradient). Weaknesses, plainly: the **12-qubit
-gradient** is level with Lightning's adjoint (0.96×): PennyLane's tape
-handling dominates both, and the device computes the derivatives in a
-second call after the forward run (`grad_on_execution=True` on the QNode
-does both in one call, at the cost of a full adjoint pass on every plain
-evaluation with trainable parameters). `qml.var`, `qml.probs` and
+(0.549 s for the 12-qubit gradient). 0.1.23 made the Rust passes cheaper
+(a values-only pass that never builds `O psi`, Pauli strings grouped so
+their lane shuffles vectorise, one-qubit derivative dots on fixed-size
+blocks, a thread pool kept across calls) and added the device VJP; paired
+against 0.1.22 on this machine (`compare_pennylane_builds.py`,
+`pennylane_before_after.csv`) see the improvement log of 2026-12-08.
+Weaknesses, plainly: the **12-qubit gradient** is slower than Lightning's
+adjoint (0.70× in this best-of-3 run; such millisecond rows moved by tens
+of percent between runs on this VM): PennyLane's tape handling dominates
+both, and the device computes the derivatives in a second call after the
+forward run (`grad_on_execution=True` on the QNode does both in one call,
+at the cost of a full adjoint pass on every plain evaluation with
+trainable parameters). The **16-qubit VJP** is 0.84× Lightning's; 0.1.22
+refused `device_vjp=True`. `qml.var`, `qml.probs` and
 `qml.state` are differentiated by parameter shift. **Exact Clifford
-energies** are level with `default.clifford` (0.92× at 100 qubits, 1.17× at
+energies** are level with `default.clifford` (0.91× at 100 qubits, 1.09× at
 1000): PennyLane's construction of the tape (20,000 operations at 1000
 qubits) takes most of either device's time (0.86 of 1.39 s under cProfile). In the Clifford+T and noisy rows, Lightning
 and `default.mixed` compute the exact values (the reference, no sampling)

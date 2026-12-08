@@ -21,6 +21,10 @@ result is checked against a reference:
 - gradient: the same energy's gradient over every parameter (adjoint
   differentiation on Qevedo and lightning.qubit, backprop on default.qubit)
   equals lightning.qubit's to 1e-7;
+- vjp: the same ansatz returning `<Z>` on every wire, differentiated
+  through a weighted sum of the outputs with `device_vjp=True` (Qevedo,
+  lightning.qubit; backprop on default.qubit); equals lightning.qubit's to
+  1e-7;
 - ghz: `qml.counts()` of a GHZ state: only all-0 and all-1, each within 5σ
   of half the shots;
 - clifford energy: random Clifford layers (H, S, X or Y on every wire,
@@ -89,6 +93,33 @@ def vqe_case(n, layers, gradient=False):
     def check(results):
         reference = results["lightning.qubit"]
         return {k: bool(np.allclose(v, reference, atol=tolerance)) for k, v in results.items()}
+
+    return n, None, call, check, ["qvd", "default.qubit", "lightning.qubit"]
+
+
+def vjp_case(n, layers):
+    """A model with one expectation value per wire, trained through a
+    weighted sum of them: the gradient is a vector-Jacobian product, which
+    Qevedo and Lightning compute on the device (``device_vjp=True``) with
+    one backward state for all outputs."""
+    wires = list(range(n))
+    rng = np.random.default_rng(n + 1)
+    params = qml.numpy.array(rng.uniform(-np.pi, np.pi, (layers, n, 2)), requires_grad=True)
+    weights = rng.normal(size=n)
+
+    def qfunc(p):
+        ansatz(p, wires, layers)
+        return tuple(qml.expval(qml.Z(w)) for w in wires)
+
+    diff = {"qvd": "adjoint", "default.qubit": "backprop", "lightning.qubit": "adjoint"}
+
+    def call(dev, name):
+        qnode = qml.QNode(qfunc, dev, diff_method=diff[name], device_vjp=name != "default.qubit")
+        return qml.grad(lambda p: qml.math.sum(qml.math.stack(qnode(p)) * weights))(params)
+
+    def check(results):
+        reference = results["lightning.qubit"]
+        return {k: bool(np.allclose(v, reference, atol=1e-7)) for k, v in results.items()}
 
     return n, None, call, check, ["qvd", "default.qubit", "lightning.qubit"]
 
@@ -200,6 +231,7 @@ CASES = {
     "vqe energy 24 qubits, 4 layers": lambda: vqe_case(24, 4),
     "vqe gradient 12 qubits, 3 layers": lambda: vqe_case(12, 3, gradient=True),
     "vqe gradient 20 qubits, 4 layers": lambda: vqe_case(20, 4, gradient=True),
+    "vjp 16 outputs, 16 qubits, 3 layers": lambda: vjp_case(16, 3),
     "ghz 100 qubits": lambda: ghz_case(100, 10_000),
     "ghz 1000 qubits": lambda: ghz_case(1000, 10_000),
     "clifford energy 100 qubits, depth 10": lambda: clifford_energy_case(100, 10),

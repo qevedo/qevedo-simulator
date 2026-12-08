@@ -9,7 +9,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use qvd::threads::{Placement, pool};
+use qvd::threads::{Placement, pool, shared_pool};
 use qvd::{Backend, Circuit, Gate, Instruction, Matrix, Noise, Options, Pauli};
 
 /// A quantum circuit: gates, measurements, resets, barriers and Pauli noise
@@ -560,7 +560,7 @@ fn expectation(
     };
     let placement = parse_threads(threads)?;
     let circuit = circuit.inner.clone();
-    let result = compute(py, placement, move || {
+    let result = compute_shared(py, placement, move || {
         qvd::pauliprop::expectation(&circuit, &observable, &options)
     })
     .map_err(value_error)?;
@@ -601,7 +601,7 @@ fn adjoint_gradient(
         .collect::<PyResult<_>>()?;
     let placement = parse_threads(threads)?;
     let circuit = circuit.inner.clone();
-    let result = compute(py, placement, move || {
+    let result = compute_shared(py, placement, move || {
         qvd::adjoint::gradient(&circuit, &parameters, &observables)
     })
     .map_err(value_error)?;
@@ -654,6 +654,24 @@ fn parse_threads(threads: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Placemen
             )));
         }
     }))
+}
+
+/// Like [`compute`], on a pool kept across calls
+/// (`qvd::threads::shared_pool`), for the state-vector expectation and
+/// gradient calls that frameworks make many times on small circuits: a
+/// fresh pool cost 0.10-0.15 ms of a 0.6 ms 12-qubit expectation value.
+/// The samplers keep a fresh pool per call: on the 24-qubit near-Clifford
+/// PennyLane case a kept pool was 10-15% slower (medians, three
+/// alternating runs of 200 calls), for reasons not yet understood.
+fn compute_shared<T: Send>(
+    py: Python<'_>,
+    placement: Option<Placement>,
+    f: impl FnOnce() -> T + Send,
+) -> T {
+    py.detach(move || match placement {
+        Some(placement) => shared_pool(&placement).install(f),
+        None => f(),
+    })
 }
 
 /// Run `f` without the GIL, on the requested threads.

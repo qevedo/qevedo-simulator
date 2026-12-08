@@ -7,6 +7,82 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-08 — Cheaper adjoint passes and a device VJP (0.1.23)
+
+**What.**
+- *Values without `O psi`* (`src/adjoint.rs` `expectation`): when no
+  parameter is requested (every exact energy on the PennyLane device), each
+  block of `O psi` is formed in registers and dotted with `psi` at once: no
+  state-sized allocation, no write, no second read. The gradient path takes
+  its values from the same pass, so a value does not depend on whether
+  derivatives were asked for.
+- *Pauli sums block by block, vectorised* (`BlockObservable`): strings
+  grouped by `x & 3`, so each group's lane permutation is a compile-time
+  shuffle (`flip_terms::<XL>`) instead of a gather through a per-string
+  table; the all-Z strings summed first into one real diagonal per block;
+  lane signs folded into the coefficients; passes of up to 1024 blocks on
+  the calling thread.
+- *One-qubit derivative dots* (`one_qubit_dot`): `Re <lambda| D |psi>` for
+  `RX`, `RY`, `RZ`, `P`, `U` on fixed-size blocks with the four entries as
+  constants, one loop for block qubits (pairs of blocks) and one for lane
+  qubits (per-lane diagonal and off-diagonal entries).
+- *Thread pools kept across calls* (`threads::shared_pool`), used by the
+  Python bindings of `expectation` and `adjoint_gradient` only.
+- *Device VJP* (`pennylane.py`: `supports_vjp`, `compute_vjp`,
+  `execute_and_compute_vjp`): one adjoint pass on `sum_m dy_m O_m`, one
+  backward state for any number of expectation values; batched cotangents
+  are contracted with the Jacobian. 0.1.22 refused `device_vjp=True`.
+- New benchmark case (`vjp 16 outputs, 16 qubits, 3 layers`) and
+  `benchmarks/compare_pennylane_builds.py` (two builds interleaved on the
+  PennyLane cases).
+
+**Why.** Next item 1: the 12-qubit gradient was level with Lightning
+(0.96×) and the item guessed at the Python overhead of a second forward
+run. Profiling first (the 2026-12-06 lesson) showed the Rust calls were
+half the time and slow for their size: a values-only pass took 1.5 ms at
+12 qubits (105 gates on 4096 amplitudes), of which building `O psi` was
+0.33 ms and a fresh thread pool 0.10-0.15 ms; derivative dots ran at
+3.7 ns per amplitude where applying the same gate takes 0.6. Caching the
+converted tape would have saved about 0.5 ms of 10. The VJP was the other
+half of the item: QML models with one output per wire pay one backward
+state per output for a Jacobian. Research (one search on adjoint
+differentiation and VJPs) found nothing newer than Jones & Gacon and
+PennyLane's own `adjoint_vjp`.
+
+**Measured** (4-vCPU Xeon VM, x86-64-v3 wheels).
+Paired against 0.1.22 (`compare_pennylane_builds.py`, both as wheels in
+separate venvs, a fresh process per build and round, random order, 10
+rounds, `pennylane_before_after.csv`), medians of new/old: 20-qubit energy
+0.780, 24-qubit energy 0.659 (1.10 → 0.73 s), 12-qubit gradient 0.899,
+20-qubit gradient 0.890; paths the change does not touch 0.85-0.99 (GHZ,
+Clifford energy at 1000 qubits, Clifford+T, noisy), Clifford energy at
+100 qubits 1.073 over 10 rounds and 1.000 over 40.
+Full `bench_pennylane.py` run (`pennylane.csv`, best of 3, every result
+checked): 20-qubit energy 0.0527 s against Lightning 1.322 s (25.1×), 24
+qubits 0.943 s against 38.6 s (40.9×); 20-qubit gradient 0.432 s against
+1.279 s (3.0×); 12-qubit gradient 0.0120 s against 0.0084 s (0.70×: the
+millisecond rows moved by tens of percent between runs, so the paired
+ratios above are the measure of the change); new VJP case 0.0611 s against
+Lightning's 0.0511 s (0.84×) and backprop 0.4545 s. Kernel probes (one
+thread, best of 50-200): RY derivative at 16 qubits 243 → 133 µs on a
+block qubit, 773 → 208 µs on a lane qubit; 12-qubit values-only pass with
+23 strings 772 → 573 µs (the observable now costs about nothing on top of
+the forward run); 20 qubits, 39 strings: the observable 31 → 8 ms. All
+ten example binaries' `.text` byte-identical to 0.1.22's (examples use
+neither module).
+
+**Learned.** Profile before trusting a Next item's guess (again). A kept
+rayon pool is not free everywhere: near-Clifford sampling ran 10-15%
+slower on it (three alternating runs of 200 calls; cause unknown), so the
+samplers keep a fresh pool. Editable `maturin develop` installs are not a
+fair "new" side against a wheel: a stabilizer case whose code did not
+change read 1.09 until both sides were wheels (0.988). On this VM,
+best-of-200 probe readings moved 2× between runs.
+
+**Next.** See experiments.md: fused backward steps (4 buffers instead of
+6 per one-qubit gate at 14-20 qubits), thread counts for 14-16-qubit
+states, then the framework items.
+
 ## 2026-12-06 — Adjoint differentiation (0.1.22)
 
 **What.** A new Rust module, `src/adjoint.rs` (`qvd::adjoint::gradient`):

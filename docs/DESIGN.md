@@ -1015,8 +1015,8 @@ double-precision state vector. PennyLane's device uses it for
 
 With `psi_i = U_i ... U_1 |0>` and `lambda_i = U_(i+1)† ... U_N† O psi_N`, a
 parameter `t` of gate `i` has `df/dt = 2 Re <lambda_i| dU_i/dt |psi_(i-1)>`.
-One forward pass gives `psi_N`, one gather per Pauli string gives
-`lambda_N = O psi_N` (and the value `<psi_N|lambda_N>` for free), and a
+One forward pass gives `psi_N`, one block-wise pass gives
+`lambda_N = O psi_N` and another the value `<psi_N| O |psi_N>`, and a
 backward walk applies `U_i†` to `psi` and to each `lambda`, taking each
 requested derivative on the way and stopping at the first requested gate.
 The cost is about three circuit passes for every derivative, against two
@@ -1035,23 +1035,49 @@ per observable.
   `D`'s non-zero entries only (a controlled gate's derivative is half zero,
   a Z rotation's diagonal). When every gate qubit is a block bit (qubit ≥ 2
   in double precision) the four lanes of a block are the inner,
-  vectorisable loop; gates on qubits 0 and 1 use a scalar loop.
+  vectorisable loop; gates on qubits 0 and 1 use a scalar loop. One-qubit
+  gates (most parameters of a variational circuit) have their own loops on
+  fixed-size blocks with the four entries as constants: on a block qubit
+  the pair is lane `j` of blocks `b` and `b + 2^(q-2)`, on a lane qubit
+  lanes `j` and `j ^ 2^q` of one block, with each lane's diagonal and
+  off-diagonal entry chosen once (RY at 16 qubits: 243 → 133 µs on a block
+  qubit, 773 → 208 µs on a lane qubit).
 - **Observable.** `O psi` is built block by block: for a string
   `i^(#Y) X^x Z^z`, output lane `j` of block `b` reads lane `j ^ (x & 3)` of
-  block `b ^ (x >> 2)`, with the sign split into a block part and a
-  per-string table of lane signs.
+  block `b ^ (x >> 2)`, with the sign split into a block part and a lane
+  part folded into the string's coefficients. Strings are grouped by
+  `x & 3`, so each group's lane permutation is a compile-time shuffle, and
+  the all-Z strings (`x = 0`) are first summed into one real diagonal per
+  block. Without parameters (an energy) no `O psi` is built at all: each
+  block of it is formed in registers and dotted with `psi` at once. The
+  first version gathered every lane through a per-string table and cost as
+  much as the forward pass (20 qubits, 39 strings: 31 ms against 30; now
+  8 ms). Small passes (up to 1024 blocks, 12 qubits) run on the calling
+  thread.
 - **Layout.** The forward pass is fused but not cache-blocked, so every
   state keeps the identity layout and the inner products are plain dot
   products of the raw buffers (`Re(conj(a) b) = a.re b.re + a.im b.im`).
 
 Through PennyLane on a 4-vCPU Xeon VM (`benchmarks/bench_pennylane.py`, the
 energy and its gradient for RY/RZ layers and a CNOT ladder under a
-transverse-field Ising Hamiltonian, PennyLane's tape handling included): a
-12-qubit, 72-parameter gradient takes 0.0106 s against Lightning's adjoint
-0.0102 s (0.549 s by parameter shift before); 20 qubits and 160 parameters
-0.430 s against 1.489 s; the energy alone (the same pass with no
-parameters) 0.0759 s at 20 qubits and 1.06 s at 24, against Lightning's
-1.80 s and 38.9 s.
+transverse-field Ising Hamiltonian, PennyLane's tape handling included,
+2026-12-08): a 12-qubit, 72-parameter gradient takes 0.0120 s against
+Lightning's adjoint 0.0084 s (0.549 s by parameter shift in 0.1.21); 20
+qubits and 160 parameters 0.432 s against 1.279 s; the energy alone (the
+values-only pass) 0.0527 s at 20 qubits and 0.943 s at 24, against
+Lightning's 1.32 s and 38.6 s.
+
+**Vector-Jacobian products.** The derivative is linear in the observable,
+so `sum_m dy_m d<O_m>/dt` is the derivative of `<sum_m dy_m O_m>`: the
+PennyLane device's `compute_vjp` runs one pass on that single Pauli sum,
+one backward state whatever the number of expectation values (16 `<Z>`
+outputs at 16 qubits: 0.0611 s against Lightning's 0.0511 s).
+
+**Threads.** The Python bindings of `expectation` and `adjoint_gradient`
+run on a rayon pool kept per placement (`threads::shared_pool`): building
+one per call cost 0.10-0.15 ms, a quarter of a 12-qubit energy. The
+samplers keep a fresh pool per call, since a kept pool made near-Clifford
+sampling 10-15% slower for reasons not yet understood.
 
 **Correctness** (`tests/adjoint.rs`): every derivative matrix against
 finite differences of the gate's matrix; 40 random circuits of 3-7 qubits
