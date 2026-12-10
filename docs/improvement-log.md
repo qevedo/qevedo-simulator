@@ -7,6 +7,77 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-10 — Early measurements on the noisy near-Clifford path (0.1.24)
+
+**What.**
+- *Early copies of measurements* (`src/nearclifford/hoist.rs`): for each
+  measurement, `Z_q` is carried back through the lowered Clifford steps
+  (unsigned symplectic conjugation) while it commutes with every rotation
+  and measurement it passes and has no X or Y on a reset qubit; a copy of
+  the Pauli it has there is measured just before the earliest rotation
+  passed, into a scratch record column. The original measurement then
+  pulls back to a Pauli off the dense part and reads a fixed outcome from
+  the shots' sign registers (the copy's outcome X, and every error after
+  the copy). Exact: dropping the copy's result is the channel
+  `ρ → (ρ + QρQ)/2`, which commutes with everything the walk passed (Pauli
+  noise included) and reaches the original as a Z dephasing.
+- *Measured natively*: the noisy compile's `measure` takes Pauli factors
+  (`kind_of` replaces `kind`; `collapse_symbolic` for the frame case), so a
+  copy costs one pull-back, not a gate ladder.
+- *Only where it pays*: `noisy::sample` compiles without copies first and
+  recompiles with them when the peak reaches 16 active qubits
+  (`hoist::MIN_PEAK`) and shots × 2^peak ≥ 2^18 (`hoist::MIN_WORK`).
+  `nearclifford::run_with_early_measurements(circuit, shots, seed,
+  min_peak)` sets the threshold (0: everywhere; tests use it).
+  `peak_active_qubits` reports the peak with copies, so `Backend::Auto`
+  sees it.
+- *The Clifft comparison re-measured under CLAUDE.md's rules*
+  (`bench_noisy_nearclifford.py`): 5 interleaved rounds after a warm-up,
+  median/min/max, Clifft's compile timed apart, `sample` with its best
+  option (`--clifft-knobs`), 1k/10k/100k shots, 1 and 4 threads, four
+  T-heavy circuits added, two T-heavy agreement circuits.
+
+**Why.** Reproducing the audit's Clifft spot check here showed the
+near-Clifford backend's worst loss: on 24 qubits with 24 T gates at
+p = 10⁻³, 2.52 s against Clifft's 0.28 s on one thread, while level
+without noise. Clifft's plan (`inspect()`) keeps 13 qubits active where
+Qevedo kept 21: final measurements only retire dense qubits at the end,
+and every group of shots split off by errors carried 2^21 amplitudes. This
+beat the previous Next item 1 (adjoint gradients at 0.7-0.9× Lightning,
+itself a comparison the audit says to re-time first).
+
+**Measured** (4-vCPU Xeon VM, x86-64-v3 wheels, paired against 0.1.23,
+`results/noisy_nearclifford_before_after*.csv`). 10,000 shots, one
+thread, medians of paired ratios: 24 qubits 16 T 0.837, 20 T 0.157,
+24 T 0.032 (2.86 → 0.087 s), 40 qubits 24 T 0.050; four threads
+0.041-0.953; one shot 0.04-0.21 from 20 T up. Circuits without copies:
+same counts for a seed (76 runs), times 0.983-1.025 in 40-round rechecks,
+one shot 0.958-1.023; examples whose `.text` changed 0.950-1.040, the two
+above 1.03 rechecked at 0.993 and 1.001 (30 rounds). Against Clifft 0.14
+(`results/noisy_nearclifford.csv`): Clifft's sampler is 2.8-9.4× faster
+once compiled on the six circuits with ≤ 16 T (it keeps 5 qubits active
+where Qevedo keeps 10-14); Qevedo is 2.1-4.8× faster per shot on the
+T-heavy 24-qubit circuits and up to 5× at 200 qubits; counting Clifft's
+compile, Qevedo's whole run is faster at 1k-10k shots on all but one
+circuit. Agreement with Clifft on all 7 circuits (largest |z| 3.34 over 24
+qubits on the 24-T circuit, chi-square p 0.111-0.649 on 6-8 qubits).
+
+**Learned.** Copies are not free: they split shots mid-circuit, and each
+group then runs the rest of the program on its own (68 ns per program
+step); on circuits peaking at 10-14 they made runs 1.9-3.6× slower,
+hence the thresholds. Gate-built copies (Stim `MPP` style) tripled compile
+cost; pruning "frame-only" copies raised the peak (18 instead of 15).
+The noiseless path must not copy (its measurement tree multiplies:
+0.06 → 124 s). A reset only blocks a copy with X or Y on its qubit: the
+mutation of the reset check survived until a test put X0 X1 at a reset.
+Clifft's plans stay narrower still (5 vs 10-14 on few-T circuits).
+
+**Next.** (1) Clifft's per-shot lead on few-T circuits: read its plan
+for the 24-qubit 10-T circuit, then cheaper per-group steps or better copy
+placement. (2) Copies on the noiseless path where the unhoisted peak does
+not fit. (3) Small-state gradients against Lightning, re-timed under the
+rules.
+
 ## 2026-12-08 — Cheaper adjoint passes and a device VJP (0.1.23)
 
 **What.**

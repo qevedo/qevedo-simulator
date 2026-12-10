@@ -171,6 +171,8 @@ struct Site<'a> {
 fn compile<'a>(
     base: &NearClifford,
     instructions: &'a [Instruction],
+    copies: &[(usize, Vec<(usize, char)>)],
+    clbits: usize,
 ) -> Result<(Vec<Op<'a>>, usize, Vec<Clifford>), String> {
     let mut frame = base.clone();
     frame.dense = Arc::new(Dense::new());
@@ -191,7 +193,14 @@ fn compile<'a>(
         }
         (at, x, z)
     };
-    for instruction in instructions {
+    // Early copies of measurements (see `hoist`): copy `k` measures its
+    // Pauli just before its instruction, into record column `clbits + k`.
+    let mut next = copies.iter().enumerate().peekable();
+    for (index, instruction) in instructions.iter().enumerate() {
+        while let Some((k, (_, factors))) = next.next_if(|(_, (at, _))| *at == index) {
+            let pauli = physical(factors, gates.len());
+            measure(&mut frame, &mut ops, factors, clbits + k, pauli);
+        }
         match instruction {
             Instruction::Gate { gate, qubits } => {
                 let steps = decompose(gate, qubits).ok_or_else(|| {
@@ -235,12 +244,12 @@ fn compile<'a>(
             }
             &Instruction::Measure { qubit, clbit } => {
                 let z = physical(&[(qubit, 'Z')], gates.len());
-                measure(&mut frame, &mut ops, qubit, clbit, z);
+                measure(&mut frame, &mut ops, &[(qubit, 'Z')], clbit, z);
             }
             &Instruction::Reset { qubit } => {
                 ops.push(Op::Scratch);
                 let z = physical(&[(qubit, 'Z')], gates.len());
-                measure(&mut frame, &mut ops, qubit, usize::MAX, z);
+                measure(&mut frame, &mut ops, &[(qubit, 'Z')], usize::MAX, z);
                 let (_, x, z) = frame.frame.pull_back(&[(qubit, 'X')]);
                 let fix = physical(&[(qubit, 'X')], gates.len());
                 ops.push(Op::ResetFix((x, z), fix));
@@ -292,18 +301,19 @@ fn conjugate(frame: &mut NearClifford, ops: &mut Vec<Op>) {
     }
 }
 
-/// Compile a measurement of qubit `q` into record column `clbit`
-/// (`usize::MAX`: the newest scratch column); `physical` is `Z_q`.
+/// Compile a measurement of the physical Pauli with these `factors` (`Z_q`
+/// for a measurement of qubit `q`) into record column `clbit`
+/// (`usize::MAX`: the newest scratch column); `physical` is that Pauli.
 fn measure(
     frame: &mut NearClifford,
     ops: &mut Vec<Op>,
-    q: usize,
+    factors: &[(usize, char)],
     clbit: usize,
     physical: Physical,
 ) {
     let at = physical.0;
-    let kind = frame.kind(q);
-    let (dormant, pulled) = frame.gather_dormant(&[(q, 'Z')]);
+    let kind = frame.kind_of(factors);
+    let (dormant, pulled) = frame.gather_dormant(factors);
     conjugate(frame, ops);
     let p = frame.on_positions(&pulled);
     let check = (pulled.1, pulled.2);
@@ -318,7 +328,7 @@ fn measure(
             // Each shot's flips are against the measured Pauli as it was
             // pulled back, so they come before the collapse conjugates the
             // frames.
-            frame.collapse(q, false);
+            frame.collapse_symbolic(factors);
             let collapse = std::mem::take(frame.log.as_mut().expect("logging"));
             let d = dormant.expect("a dormant X part");
             let (x, z) = frame.frame.push_forward_x(d);
@@ -665,8 +675,22 @@ pub(super) fn sample(
     shots: usize,
     clbits: usize,
     seed: u64,
+    (min_peak, min_work): (usize, f64),
 ) -> Result<Vec<Leaf>, String> {
-    let (ops, peak, gates) = compile(base, instructions)?;
+    let (mut ops, mut peak, mut gates) = compile(base, instructions, &[], clbits)?;
+    // Where the dense part reaches `min_peak` qubits and the run has at
+    // least `min_work` amplitudes' worth of dense work (shots times the
+    // peak state), early copies of the measurements (see `hoist`), whose
+    // outcomes take record columns after the circuit's own (the caller
+    // drops them).
+    let mut copies = Vec::new();
+    if peak >= min_peak && shots as f64 * 2f64.powi(peak as i32) >= min_work {
+        copies = super::hoist::copies(base.n, instructions);
+        if !copies.is_empty() {
+            (ops, peak, gates) = compile(base, instructions, &copies, clbits)?;
+        }
+    }
+    let clbits = clbits + copies.len();
     let (acts, checks) = link(&ops, &gates, base.n);
     // The most resets in progress at once (each `Scratch` is closed by its
     // `ResetFix` after the measurement in between, so at most one).
@@ -1236,7 +1260,8 @@ mod tests {
                 }
             }
             circuit.measure_all();
-            let (ops, _, gates) = compile(&NearClifford::new(n), &circuit.instructions).unwrap();
+            let (ops, _, gates) =
+                compile(&NearClifford::new(n), &circuit.instructions, &[], 0).unwrap();
             let expected = rows_one_by_one(&ops, n);
             assert!(expected.iter().any(|r| !r.is_empty()), "case {case}");
             let (acts, checks) = link(&ops, &gates, n);

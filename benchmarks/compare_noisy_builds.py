@@ -11,7 +11,8 @@ their ratio (after / before), and the median of the per-round ratios.
         --after /venv-new/bin/python --rounds 5 \
         --out benchmarks/results/noisy_nearclifford_before_after.csv
 
-`--qubits 24` keeps only the cases of that many qubits (to recheck a short
+`--qubits 24` keeps only the cases of that many qubits (`--t-count 10`,
+those with that many T gates) (to recheck a short
 case with many more rounds). `--shots N` times N shots instead of 10,000
 (best of 15 below 1000 shots), to see a fixed cost per run:
 
@@ -62,6 +63,15 @@ CASES = [
     (100, 30, 14, 0.0, 1),
     (100, 30, 14, 1e-5, 1),
     (100, 30, 14, 1e-4, 1),
+    # More T gates (wide dense parts; early measurements since 0.1.24).
+    (24, 20, 16, 0.001, 4),
+    (24, 20, 16, 0.001, 1),
+    (24, 20, 20, 0.001, 4),
+    (24, 20, 20, 0.001, 1),
+    (24, 20, 24, 0.001, 4),
+    (24, 20, 24, 0.001, 1),
+    (40, 20, 24, 0.001, 4),
+    (40, 20, 24, 0.001, 1),
 ]
 
 
@@ -80,11 +90,14 @@ def main():
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--out", default=None)
     ap.add_argument("--qubits", type=int, default=None, help="only cases of this many qubits")
+    ap.add_argument("--t-count", type=int, default=None, help="only cases with this many T gates")
     ap.add_argument("--shots", type=int, default=10_000)
     args = ap.parse_args()
     rows = []
     for case in CASES:
         if args.qubits is not None and case[0] != args.qubits:
+            continue
+        if args.t_count is not None and case[2] != args.t_count:
             continue
         times = {"before": [], "after": []}
         for r in range(args.rounds):

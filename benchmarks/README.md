@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.10 vs 0.1.11; `_recheck` 0.1.13 vs 0.1.14 on the binaries that changed, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.23 vs 0.1.24 and `_recheck`, on the binaries that changed; earlier 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -368,7 +368,15 @@ qubit each gate touches.
 `mps`, `nearclifford`, `pauliprop`, `stabilizer`, including its Stim
 `detectors` mode) from two directories of binaries in alternation, 9
 rounds, and records each build's best time and the median of the
-per-round ratios. `examples_before_after.csv` compares 0.1.10 with the
+per-round ratios. Since 0.1.24, `examples_before_after.csv` compares
+0.1.23 (HEAD before the change, built from `git archive`) with 0.1.24's
+early measurements, both for x86-64-v3, on the binaries whose `.text`
+changed (`shots`, `mps`, `nearclifford`; `bench`, `pauliprop`,
+`stabilizer`, `bandwidth`, `kernels`, `l2` are byte-identical), 9 rounds:
+medians 0.950-1.040; `examples_before_after_recheck.csv` reruns the two
+above 1.03 (noiseless `nearclifford` at 10,000 and 100,000 shots) for 30
+rounds: 0.993 and 1.001. The noiseless path's logic did not change. Before
+that, `examples_before_after.csv` compared 0.1.10 with the
 build released as 0.1.11 on the 4-vCPU VM, which changed only the noisy
 near-Clifford path (sign registers) and added one tableau function: best-of
 ratios 0.903-1.152, medians 0.920-1.054. The `bench`, `stabilizer` and
@@ -378,7 +386,7 @@ symbol hashes and so the layout), so their cases, including readings up to
 1.069 best-of, are the VM's noise. `examples_before_after_mps_recheck.csv`
 reran the two `mps` cases of that comparison for 60 rounds: 0.987 and
 1.000 best-of, 1.001 and 1.000 median. `examples_before_after_recheck.csv`
-compares 0.1.13 with the build released as 0.1.14 (fixed costs of the
+then compared 0.1.13 with the build released as 0.1.14 (fixed costs of the
 noiseless near-Clifford frames: `nearclifford/mod.rs`, a two-outcome
 retirement in `nearclifford/dense.rs` and `dense/avx2.rs`, one tableau
 function), both with the version 0.1.14 and built for x86-64-v3: `bench`,
@@ -411,15 +419,19 @@ millisecond, so one tick is 1.6%.
 ## Noisy near-Clifford, before and after
 
 `compare_noisy_builds.py` times the circuits of `bench_noisy_nearclifford.py`
-(and three noise rates of its sweep) from two Python environments with the
-two builds installed, in alternation, 5 rounds, best of 3 per process.
-`noisy_nearclifford_before_after.csv` compares 0.1.13 with the build
+(and three noise rates of its sweep, and since 0.1.24 four T-heavy
+circuits) from two Python environments with the two builds installed, in
+alternation, 5 rounds, best of 3 per process.
+`noisy_nearclifford_before_after.csv` and `..._1shot.csv` now compare
+0.1.23 with 0.1.24 (early measurements): the five benchmark circuits and the sweep's three rates, which get no copies, read 0.769-1.086 (medians of paired ratios, 5 rounds) and 0.983-1.025 in 40-round rechecks of the 24-qubit (10 T), 60- and 100-qubit cases (`noisy_nearclifford_before_after_recheck.csv`); the T-heavy circuits 0.032-0.837 on one thread and 0.041-0.953 on four. One shot (10 rounds, after `MIN_WORK` was added): 0.958-1.023 on the circuits without copies, 0.041-0.388 from 20 T up. The 10,000-shot file was measured before `MIN_WORK`, which changes nothing at that many shots. The paragraph
+below describes the files as they were before.
+Then `noisy_nearclifford_before_after.csv` compared 0.1.13 with the build
 released as 0.1.14, whose changes are on the noiseless path (the noisy
 path's kernels have the same source and its compile step the same logic), 20 rounds, both
 built for x86-64-v3 on the 4-vCPU VM: best-of 0.934-1.188, medians
 0.928-1.128, with no direction. The VM was noisy during this run: the
 same build against itself (5 rounds) read 0.770-1.434 best-of.
-`noisy_nearclifford_before_after_recheck.csv` reruns the 60-qubit cases,
+`noisy_nearclifford_before_after_recheck.csv` then reran the 60-qubit cases,
 which read highest, for 40 rounds: best-of 0.971-1.017, medians
 0.995-1.018. Earlier comparisons, from the improvement log: 0.1.13
 against 0.1.12, 0.222-0.596 best-of (shot-major rows; same counts for a
@@ -461,13 +473,25 @@ machine during these runs.
 uniform depolarizing noise (`DEPOLARIZE1(p)` after each one-qubit gate,
 `DEPOLARIZE2(p)` after each CX, `X_ERROR(p)` before each measurement) and
 runs the same circuit on Qevedo's near-Clifford backend (Python `Circuit`) and
-on Clifft (Stim-format text with `T` and `T_DAG`). `noisy_nearclifford.csv`:
-10,000 shots, best of 3 in one process, 4 threads and 1. Qevedo's time
-includes building its counts dict; Clifft's includes compiling.
-`noisy_nearclifford_sweep.csv` (`--sweep`): the 100-qubit circuit at p = 0
-to 10⁻³ on one thread. `noisy_nearclifford_agreement.csv`: 200,000 shots
-each; per-qubit rates with two-sample z-scores, and on up to 8 qubits a
-chi-square test of homogeneity of the whole distribution.
+on Clifft (Stim-format text with `T` and `T_DAG`). `noisy_nearclifford.csv`
+(0.1.24, Clifft 0.14.0, following the rules in CLAUDE.md): 1,000, 10,000
+and 100,000 shots on 1 and 4 threads, one warm-up then 5 interleaved
+rounds, median, minimum and maximum. Qevedo's `total` is a whole `run`,
+counts included; Clifft's `compile` is timed on its own (5 rounds), its
+`sample` is the call on the compiled program with `bit_packed=True`, its
+records neither converted nor counted, and its `total` is compile plus
+sample per round. `peak_active_qubits` is Qevedo's peak, or the widest
+dense state in Clifft's plan (`inspect()`). `noisy_nearclifford_clifft_knobs.csv`
+(`--clifft-knobs`): Clifft's sampler options at 10,000 shots on three
+circuits (defaults, `bit_packed`, `batch_size="tune"`, `sharing=False`,
+`group_by_noise=False`); `bit_packed` was fastest or level everywhere,
+and `"tune"` costs 0.25-0.5 s per call. `noisy_nearclifford_sweep.csv`
+(`--sweep`, not rerun since the audit: Clifft 0.13 with its compile on
+every repeat): the 100-qubit circuit at p = 0 to 10⁻³ on one thread.
+`noisy_nearclifford_agreement.csv`: 200,000 shots each; per-qubit rates
+with two-sample z-scores, and on up to 8 qubits a chi-square test of
+homogeneity of the whole distribution; the last two circuits are T-heavy
+ones on which Qevedo measures early.
 
 ## Expectation values (Pauli propagation)
 

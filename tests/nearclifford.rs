@@ -635,3 +635,207 @@ fn noise_after_every_gate_matches_the_exact_distribution() {
         }
     }
 }
+
+/// Whether `counts` (over `shots`) matches the exact distribution of
+/// `circuit` within 5σ per outcome, with no impossible outcome.
+fn assert_matches_exact(
+    circuit: &Circuit,
+    counts: &std::collections::BTreeMap<String, usize>,
+    shots: usize,
+    what: &str,
+) {
+    let exact = exact_distribution(circuit);
+    for key in counts.keys() {
+        assert!(
+            exact.get(key).is_some_and(|&p| p > 1e-12),
+            "{what}: impossible outcome {key}"
+        );
+    }
+    for (key, &p) in &exact {
+        let p = p.clamp(0.0, 1.0);
+        let observed = *counts.get(key).unwrap_or(&0) as f64 / shots as f64;
+        let sigma = (p * (1.0 - p) / shots as f64).sqrt();
+        assert!(
+            (observed - p).abs() <= 5.0 * sigma + 3.0 / shots as f64,
+            "{what} {key}: observed {observed}, exact {p}"
+        );
+    }
+}
+
+#[test]
+fn early_measurement_copies_keep_noisy_sampling_exact() {
+    // The noisy path with an early copy of every measurement that has one
+    // (`min_peak` 0; `run` adds them only where the dense part reaches 16
+    // qubits), against the exact distribution: random gates and noise, a
+    // mid-circuit measurement and a reset in half the cases, and circuits
+    // whose final measurements commute with the last rotations (a layer of
+    // T gates before measuring), so their copies retire qubits before them.
+    let mut rng = common::rng(43);
+    let mut lowered = 0;
+    for case in 0..48u64 {
+        let n = 2 + (case as usize % 4);
+        let mut circuit = noisy_circuit(&mut rng, n, 500 + case, case % 2 == 1);
+        if case % 3 == 0 {
+            // T gates commute with the Z measurements after them, and the
+            // copies go before them.
+            let measurements = circuit
+                .instructions
+                .split_off(circuit.instructions.len() - n);
+            for q in 0..n {
+                circuit.gate(Gate::T, &[q]);
+            }
+            let (channel, qubits) = common::random_noise(&mut rng, n);
+            circuit.noise(channel, &qubits);
+            circuit.instructions.extend(measurements);
+        }
+        let shots = 40_000;
+        let seed = Some(700 + case);
+        let early = nearclifford::run_with_early_measurements(&circuit, shots, seed, 0).unwrap();
+        let late =
+            nearclifford::run_with_early_measurements(&circuit, shots, seed, usize::MAX).unwrap();
+        assert_eq!(early.counts.values().sum::<usize>(), shots, "case {case}");
+        assert_matches_exact(&circuit, &early.counts, shots, &format!("case {case}"));
+        let (early_peak, late_peak) = (
+            early.stats.peak_active_qubits.unwrap(),
+            late.stats.peak_active_qubits.unwrap(),
+        );
+        assert!(
+            early_peak <= late_peak,
+            "case {case}: {early_peak} > {late_peak}"
+        );
+        lowered += (early_peak < late_peak) as usize;
+    }
+    // The copies retired qubits sooner in a good share of the cases.
+    assert!(
+        lowered >= 10,
+        "copies lowered the peak in only {lowered} cases"
+    );
+}
+
+#[test]
+fn early_measurement_copies_match_the_noise_after_every_gate() {
+    // As `noise_after_every_gate_matches_the_exact_distribution`, with an
+    // early copy of every measurement that has one: errors between a copy
+    // and its original must still flip the recorded bit.
+    let p = 0.125;
+    let shots = 40_000;
+    for seed in 0..12u64 {
+        let n = 2 + seed as usize % 2;
+        let gates = random_gate_circuit(n, 6, 900 + seed);
+        let mut circuit = Circuit::new(n);
+        for instruction in gates.instructions {
+            let qubits = match &instruction {
+                Instruction::Gate { qubits, .. } => qubits.clone(),
+                _ => Vec::new(),
+            };
+            circuit.instructions.push(instruction);
+            match qubits.len() {
+                1 => circuit.noise(
+                    qvd::Noise::Pauli1 {
+                        px: p / 2.0,
+                        py: p / 4.0,
+                        pz: p / 4.0,
+                    },
+                    &qubits,
+                ),
+                2 => circuit.noise(qvd::Noise::Depolarize2(p), &qubits),
+                _ => &mut circuit,
+            };
+        }
+        for q in 0..n {
+            circuit.gate(Gate::T, &[q]);
+            circuit.x_error(q, p);
+        }
+        circuit.measure_all();
+        let result =
+            nearclifford::run_with_early_measurements(&circuit, shots, Some(seed), 0).unwrap();
+        assert_matches_exact(&circuit, &result.counts, shots, &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn early_measurement_copies_on_a_wide_t_heavy_circuit() {
+    // 24 qubits, 24 T gates, depolarizing noise after every gate: the dense
+    // part reaches 21 qubits without copies and 15 with them (what `run`
+    // does here). Too wide for the exact distribution, so the two runs are
+    // compared: every qubit's rate of 1 and the parity of every
+    // neighbouring pair, within 5σ of each other.
+    let circuit = {
+        let mut c = qvd::library::random_clifford_t(24, 20, 24, 3);
+        c.measure_all();
+        qvd::library::with_depolarizing_noise(&c, 0.002)
+    };
+    let shots = 6_000;
+    let early = nearclifford::run(&circuit, shots, Some(5)).unwrap();
+    let late =
+        nearclifford::run_with_early_measurements(&circuit, shots, Some(6), usize::MAX).unwrap();
+    let (early_peak, late_peak) = (
+        early.stats.peak_active_qubits.unwrap(),
+        late.stats.peak_active_qubits.unwrap(),
+    );
+    assert!(
+        late_peak >= 16 && early_peak < late_peak,
+        "{early_peak} {late_peak}"
+    );
+    assert_eq!(nearclifford::peak_active_qubits(&circuit), Some(early_peak));
+    // Each qubit's bit, and the parity of each neighbouring pair (keys are
+    // written with clbit 0 last).
+    let n = 24;
+    let checks: Vec<(usize, Option<usize>)> = (0..n)
+        .flat_map(|q| [(q, None), (q, Some((q + 1) % n))])
+        .collect();
+    let rate = |counts: &std::collections::BTreeMap<String, usize>,
+                (a, b): (usize, Option<usize>)| {
+        let bit = |key: &[u8], q: usize| key[n - 1 - q] == b'1';
+        counts
+            .iter()
+            .filter(|(key, _)| {
+                let key = key.as_bytes();
+                bit(key, a) ^ b.is_some_and(|b| bit(key, b))
+            })
+            .map(|(_, &c)| c)
+            .sum::<usize>() as f64
+            / shots as f64
+    };
+    for &check in &checks {
+        let (a, b) = (rate(&early.counts, check), rate(&late.counts, check));
+        let pooled = (a + b) / 2.0;
+        let sigma = (2.0 * pooled * (1.0 - pooled) / shots as f64).sqrt();
+        assert!(
+            (a - b).abs() <= 5.0 * sigma + 2.0 / shots as f64,
+            "{check:?}: {a} with copies, {b} without"
+        );
+    }
+}
+
+#[test]
+fn early_measurement_copies_stop_at_resets() {
+    // RX on q0, a reset of q1, CX(1, 0), and q1 measured in the X basis.
+    // Carried back from q1's measurement, Z1 becomes X1, then X1 X0 before
+    // the CX, where the reset must stop it: a copy of X0 X1 before the RX
+    // (with which it commutes) would flip q0 in half the shots, while q0
+    // reads 1 with probability sin²(0.3) alone. Then the same with a Z1
+    // left at the reset (q1 measured in Z), which passes it exactly.
+    // Against the exact distribution, with and without errors.
+    for (case, p) in [0.0, 0.05, 0.2].into_iter().enumerate() {
+        for x_basis in [true, false] {
+            let mut circuit = Circuit::new(2);
+            circuit.x_error(1, p);
+            circuit.gate(Gate::RX(0.6), &[0]);
+            circuit.reset(1);
+            circuit.z_error(0, p);
+            circuit.cx(1, 0);
+            if x_basis {
+                circuit.gate(Gate::H, &[1]);
+            }
+            circuit.x_error(0, p);
+            circuit.measure_all();
+            let shots = 40_000;
+            let result =
+                nearclifford::run_with_early_measurements(&circuit, shots, Some(case as u64), 0)
+                    .unwrap();
+            let what = format!("p {p} x basis {x_basis}");
+            assert_matches_exact(&circuit, &result.counts, shots, &what);
+        }
+    }
+}

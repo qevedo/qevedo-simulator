@@ -801,6 +801,38 @@ operation streamed every group's `φ` through memory (112 MB per batch of
 measurements, done as a projection, up to two passes per Clifford of the
 retire plan and a shrink, took 80% of the time.
 
+**Early measurements** (since 0.1.24, `nearclifford/hoist.rs`, noisy path
+only). The dense part shrinks only at measurements, so a circuit that
+measures every qubit at the end keeps every active qubit to the end (the
+24-qubit, 24-T benchmark circuit peaks at 21). A measurement of `Z_q` can
+be copied earlier: carried back through the Clifford steps (`Q -> G† Q G`,
+signs ignored), `Z_q` is some Pauli `Q` at each earlier point, and while
+`Q` commutes with every rotation and measurement it passes (and has no X
+or Y on a reset qubit), measuring `Q` there and dropping the result is
+the channel `ρ -> (ρ + QρQ)/2`, which moves forward through all of them
+(Pauli noise commutes with it) and reaches the original as a Z dephasing,
+invisible to a Z measurement. The copy goes just before the earliest
+rotation the walk passed. The noisy compile measures it directly as a
+pulled-back physical Pauli (`kind_of`, `collapse_symbolic`, the same
+`measure` as for `Z_q`), into a scratch record column the caller drops;
+the original then pulls back to a Pauli with no dense part and becomes a
+fixed measurement, flipped by the copy's outcome X and by any error after
+the copy through the shots' sign registers. Peak 21 → 15 on that circuit,
+3.0 s → 0.09 s at 10,000 shots on one thread. Two variants lost: copies
+built from gates (basis changes and a CX ladder, as Stim's `MPP`) added
+about 5,000 Cliffords per run on 100 qubits and tripled one-shot runs;
+keeping only the copies that measured the dense part raised the peak to
+18 (dropping the frame-only copies changed which later ones were dense).
+Copies also cost: shots split by the copies' outcomes mid-circuit, and
+each group runs the rest of the program (mostly noise sites) alone; on
+circuits peaking at 10-14 qubits the program steps run by groups rose
+17-fold while dense work fell 15-fold, and runs were 1.9-3.6× slower. So
+they are made only when the program without them would reach 16 active
+qubits (`hoist::MIN_PEAK`; `run_with_early_measurements` takes another
+threshold). The noiseless path never makes them: there one group of all
+shots runs each rotation once, and early splits multiply the branches of
+the measurement tree.
+
 **Dense kernels** (`nearclifford/dense.rs`, `nearclifford/dense/avx2.rs`).
 With one group per shot, most of the time went to three loops over `φ`:
 the expectation of a measured Pauli, the rotation, and the one-pass

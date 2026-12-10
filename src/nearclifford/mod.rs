@@ -42,9 +42,13 @@
 //! With few errors, most shots stay in one group and the dense work is
 //! done once for all of them; with many errors and rotations on qubits
 //! already in the dense part, the groups approach one per shot, which is
-//! Clifft's per-shot execution.
+//! Clifft's per-shot execution. Where the dense part would grow wide, the
+//! noisy path also measures early: a copy of each measurement goes where
+//! it stops commuting with the circuit before it, so dense qubits retire
+//! sooner (see `hoist`).
 
 mod dense;
+mod hoist;
 mod noisy;
 
 use std::f64::consts::FRAC_PI_4;
@@ -232,12 +236,39 @@ pub fn peak_active_qubits(circuit: &Circuit) -> Option<usize> {
     if !is_supported(circuit) {
         return None;
     }
+    let peak = symbolic_peak(circuit, &[]);
+    if peak < hoist::MIN_PEAK || !circuit.has_noise() {
+        return Some(peak);
+    }
+    // As `run` does on its noisy path with enough shots (see `hoist`), with
+    // the early copies of the measurements after the gates it runs once.
+    let first = circuit
+        .instructions
+        .iter()
+        .position(|i| !matches!(i, Instruction::Gate { .. } | Instruction::Barrier { .. }))
+        .unwrap_or(circuit.instructions.len());
+    let copies: Vec<_> = hoist::copies(circuit.num_qubits, &circuit.instructions[first..])
+        .into_iter()
+        .map(|(at, factors)| (at + first, factors))
+        .collect();
+    Some(symbolic_peak(circuit, &copies))
+}
+
+/// The peak number of active qubits of `circuit`'s Clifford frame, with
+/// these early copies of measurements (see `hoist`).
+fn symbolic_peak(circuit: &Circuit, copies: &[(usize, Vec<(usize, char)>)]) -> usize {
+    let mut copies = copies.iter().peekable();
     let mut state = NearClifford::new(circuit.num_qubits);
     state.symbolic = true;
     let mut rng = Pcg64::seed_from_u64(0);
-    for instruction in &circuit.instructions {
+    for (index, instruction) in circuit.instructions.iter().enumerate() {
+        while let Some((_, factors)) = copies.next_if(|(at, _)| *at == index) {
+            state.collapse_symbolic(factors);
+        }
         match instruction {
-            Instruction::Gate { gate, qubits } => state.apply(gate, qubits).ok()?,
+            Instruction::Gate { gate, qubits } => {
+                state.apply(gate, qubits).expect("supported");
+            }
             Instruction::Measure { qubit, .. } => {
                 state.measure(*qubit, &mut rng);
             }
@@ -246,7 +277,7 @@ pub fn peak_active_qubits(circuit: &Circuit) -> Option<usize> {
             Instruction::Feedback { .. } => unreachable!("not supported"),
         }
     }
-    Some(state.peak_active_qubits())
+    state.peak_active_qubits()
 }
 
 /// A near-Clifford state; see the module documentation.
@@ -741,8 +772,11 @@ enum Kind {
 }
 
 impl NearClifford {
-    fn kind(&self, q: usize) -> Kind {
-        let pulled = self.frame.pull_back(&[(q, 'Z')]);
+    /// The kind of a measurement of the physical Pauli with these factors
+    /// (`Z_q` for qubit `q`; the noisy compile also measures the early
+    /// copies of `hoist`).
+    fn kind_of(&self, factors: &[(usize, char)]) -> Kind {
+        let pulled = self.frame.pull_back(factors);
         if !self.dormant_x(&pulled).is_empty() {
             Kind::Frame
         } else if self.on_positions(&pulled).is_identity() {
@@ -1461,6 +1495,33 @@ fn sample_frames(
 /// where errors make their dense states differ (see the module
 /// documentation).
 pub fn run(circuit: &Circuit, shots: usize, seed: Option<u64>) -> Result<RunResult, String> {
+    run_with(circuit, shots, seed, (hoist::MIN_PEAK, hoist::MIN_WORK))
+}
+
+/// [`run`], with early copies of the measurements on the noisy path (see
+/// the `hoist` module) wherever the dense part would otherwise reach
+/// `min_peak` active qubits, whatever the number of shots: `run` uses 16,
+/// below which they cost more (shots split by their outcomes earlier) than
+/// they save, and makes none for runs too short to repay them; 0 adds them
+/// to every noisy circuit that has any, `usize::MAX` to none. The counts
+/// have the same distribution for any `min_peak`.
+pub fn run_with_early_measurements(
+    circuit: &Circuit,
+    shots: usize,
+    seed: Option<u64>,
+    min_peak: usize,
+) -> Result<RunResult, String> {
+    run_with(circuit, shots, seed, (min_peak, 0.0))
+}
+
+/// [`run`] with the thresholds of the early measurements (see
+/// `noisy::sample`).
+fn run_with(
+    circuit: &Circuit,
+    shots: usize,
+    seed: Option<u64>,
+    early: (usize, f64),
+) -> Result<RunResult, String> {
     let mut rng = match seed {
         Some(seed) => Pcg64::seed_from_u64(seed),
         None => Pcg64::from_rng(&mut rand::rng()),
@@ -1501,6 +1562,7 @@ pub fn run(circuit: &Circuit, shots: usize, seed: Option<u64>) -> Result<RunResu
             shots,
             circuit.num_clbits,
             rng.random(),
+            early,
         )?
     } else {
         branch(
@@ -1514,8 +1576,12 @@ pub fn run(circuit: &Circuit, shots: usize, seed: Option<u64>) -> Result<RunResu
     };
     let mut counts = std::collections::BTreeMap::new();
     let mut peak = 0;
-    for (clbits, count, leaf_peak) in leaves {
-        *counts.entry(bitstring(&clbits)).or_default() += count;
+    for (bits, count, leaf_peak) in leaves {
+        // With noise, the bits after the circuit's own are the scratch
+        // outcomes of early measurements (see `hoist`).
+        *counts
+            .entry(bitstring(&bits[..circuit.num_clbits]))
+            .or_default() += count;
         peak = peak.max(leaf_peak);
     }
     result.counts = counts;
