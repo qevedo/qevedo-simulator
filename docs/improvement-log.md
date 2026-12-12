@@ -7,6 +7,83 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-12 — Cheaper steps for small groups on the noisy near-Clifford path (0.1.25)
+
+**What.**
+- *No allocation per step* (`src/nearclifford/noisy.rs`, `run` and
+  `Shots`): the steps that read or write one bit of each shot's row (fixed,
+  frame and dense measurements, the X on a retired qubit) go through
+  `Shots::for_each_live` with `bit`/`set_bit`/`xor_row` on the shot's row,
+  instead of gathering columns into fresh vectors (`bits`, `write`,
+  outcome and mask vectors); rotations and reset fixes fill two word
+  buffers that `run` keeps for all its groups (`bits_into`); `compact`
+  rewrites `alive` in place.
+- *No new `Arc` per dense measurement* when the group owns its dense part
+  (`Arc::get_mut`): the retired state is written into the spare buffer and
+  swapped in.
+- *The frame measurement's X_d without a coin-flip branch*
+  (`Shots::flip_where`): a word of the row at a time over every live shot,
+  the shot's random bit used as a mask.
+- Same random draws in the same order, so the counts for a seed are
+  0.1.24's.
+
+**Why.** Next item 1 (Clifft's per-shot lead on few-T circuits). Before
+reading Clifft's plans, a profile of where Qevedo's per-shot time goes:
+callgrind of the 24-qubit 10-T circuit at 10,000 shots (one thread, a
+temporary Rust example) put 99M instructions in the run, about 26M of
+them in `malloc`/`free` called from the group loop (180,000 calls, 18
+per shot), against 9M in the dense kernels. Most groups are one shot or a
+few once the final measurements split them, and every step of such a
+group gathered a column into a new vector. This is option (a) of the
+item ("cheaper groups"), found by measurement rather than the guessed
+noise-site skipping, and it lowers the cost that made early copies lose
+below 16 active qubits.
+
+**Measured** (4-vCPU Xeon VM, x86-64-v3 wheels, `compare_noisy_builds.py`
+0.1.24 against 0.1.25, `results/noisy_nearclifford_before_after*.csv`).
+Instructions, 24 qubits 10 T, 10,000 shots: 99.0M → 76.7M (first
+version); 200 qubits: 672M → 613M. 10,000 shots, medians of paired ratios
+over 7 rounds: one thread 0.549-0.924 on every circuit (24 q 16 T 0.549,
+40 q 24 T 0.553, 24 q 20 T 0.643, 24 q 10 T 0.793, 100 q 0.857, 200 q
+0.924); four threads 0.566-0.973 except two 60-qubit cases at 1.057 and
+1.046 (40-round recheck: 0.862 and 0.945). 200 qubits, 30 rounds: 0.922 (one thread), 0.963
+(four). One shot (10 rounds): 0.906-1.024 except three sub-millisecond
+four-thread cases at 1.031-1.046 (30-round rechecks: 0.981-1.009). Counts: identical to 0.1.24
+for a seed on 78 runs (13 circuits, among them 4 random dynamic circuits
+with mid-circuit measurements and resets, and the T-heavy circuits with
+early copies; 1, 777 and 10,000 shots; 1 and 4 threads). Example binaries
+(`compare_examples.py`): nine of ten changed `.text` (the noisy code is
+linked into each); 7 rounds read 0.982-1.058, and the four cases above
+1.03 (state vector random 26 f32, Pauli propagation 20 steps, noisy
+stabilizer d = 21, Stim detectors d = 21) read 0.979-1.008 over 30.
+Against Clifft 0.14.0, rerun in full with 0.1.25 (`bench_noisy_nearclifford.py
+--skip-agreement`, `results/noisy_nearclifford.csv`; the agreement file
+still holds, the counts being 0.1.24's): Clifft's sampler is 1.5-9.3×
+faster on the five rows with 10-16 T at 24-100 qubits (was 2.8-9.4×);
+Qevedo samples 1.3-9.1× faster on the T-heavy 24-qubit rows, and at 200
+qubits and on 40 qubits 24 T from 10,000 shots up; counting Clifft's
+compile, Qevedo's whole run is faster at 1,000 and 10,000 shots on all
+nine circuits.
+
+**Learned.** The first version (per-shot closures, a branch on each
+shot's random bit for the frame measurement's X_d) cut instructions 13%
+on the 200-qubit circuit yet ran 2.4-3.2% slower there (30 paired rounds
+from Python, 20 from Rust): cachegrind's branch simulation showed 941k
+mispredictions on that one `if` (2.39M → 2.94M in all). Masking the row
+by the bit moved the mispredictions to the end of the short row loop
+(3.14M); looping over the row's words outside and the shots inside
+brought them to 2.02M and the circuit to 0.927 (Rust, 20 rounds).
+Allocation counts matter as much as kernels once groups are small.
+
+**Next.** (1) Clifft's per-shot lead is still 1.5-9.3× on the few-T
+circuits (see the README table): read its plan for the 24-qubit 10-T
+circuit (5 active qubits against 10), and with cheaper groups retry early
+copies below `hoist::MIN_PEAK` = 16. (2) The counts: building a
+`BTreeMap<String, usize>` from one `Vec<bool>` per shot is now a visible
+share at 10,000 distinct outcomes (`nearclifford::run`, about 10M of 77M
+instructions). (3) Small-state gradients against Lightning, re-timed under
+the rules.
+
 ## 2026-12-10 — Early measurements on the noisy near-Clifford path (0.1.24)
 
 **What.**

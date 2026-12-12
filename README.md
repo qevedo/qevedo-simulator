@@ -568,7 +568,7 @@ Against Clifft 0.14.0 (the latest release) on random Clifford+T circuits
 (depth layers of random one-qubit Cliffords and CX on a random matching, T
 or T† on random qubits) with uniform depolarizing noise of strength p, the
 same circuit in both (`benchmarks/bench_noisy_nearclifford.py`, 4-vCPU
-Xeon VM, qevedo-simulator 0.1.24). Each cell is the median of 5
+Xeon VM, qevedo-simulator 0.1.25). Each cell is the median of 5
 interleaved rounds after a warm-up; the CSV has the minimum and maximum,
 and 1,000 and 100,000 shots too. Qevedo's time is a whole `run`
 (compile, sample, counts). Clifft's compile is a one-off cost and is shown
@@ -582,27 +582,30 @@ not take yet. 10,000 shots (`results/noisy_nearclifford.csv`):
 
 | Circuit | p | Peak active qubits (Qevedo / Clifft) | Clifft compile | Qevedo, 1 thread | Clifft sample, 1 thread | Qevedo, 4 threads | Clifft sample, 4 threads |
 |---|---|---|---|---|---|---|---|
-| 24 qubits, depth 20, 10 T | 0.001 | 10 / 5 | 0.0158 s | 0.0110 s | **0.0023 s** | 0.0086 s | **0.0011 s** |
-| 60 qubits, depth 20, 12 T | 0.001 | 12 / 5 | 0.0751 s | 0.0228 s | **0.0050 s** | 0.0113 s | **0.0015 s** |
-| 60 qubits, depth 20, 12 T | 0.01 | 12 / 5 | 0.0710 s | 0.0329 s | **0.0117 s** | 0.0161 s | **0.0040 s** |
-| 100 qubits, depth 30, 14 T | 0.001 | 14 / 5 | 0.3454 s | 0.0412 s | **0.0130 s** | 0.0216 s | **0.0030 s** |
-| 200 qubits, depth 40, 12 T | 0.001 | 12 / 11 | 1.2679 s | **0.0610 s** | 0.1932 s | **0.0365 s** | 0.0448 s |
-| 24 qubits, depth 20, 16 T | 0.001 | 10 / 8 | 0.0167 s | 0.0392 s | **0.0104 s** | 0.0146 s | **0.0030 s** |
-| 24 qubits, depth 20, 20 T | 0.001 | 15 / 13 | 0.0246 s | **0.0905 s** | 0.2581 s | **0.0324 s** | 0.0684 s |
-| 24 qubits, depth 20, 24 T | 0.001 | 15 / 13 | 0.0197 s | **0.1330 s** | 0.2881 s | **0.0333 s** | 0.0688 s |
-| 40 qubits, depth 20, 24 T | 0.001 | 14 / 11 | 0.0421 s | **0.0845 s** | 0.0898 s | 0.0307 s | **0.0245 s** |
+| 24 qubits, depth 20, 10 T | 0.001 | 10 / 5 | 0.0126 s | 0.0071 s | **0.0020 s** | 0.0048 s | **0.0009 s** |
+| 60 qubits, depth 20, 12 T | 0.001 | 12 / 5 | 0.0571 s | 0.0142 s | **0.0028 s** | 0.0076 s | **0.0012 s** |
+| 60 qubits, depth 20, 12 T | 0.01 | 12 / 5 | 0.0516 s | 0.0209 s | **0.0092 s** | 0.0086 s | **0.0031 s** |
+| 100 qubits, depth 30, 14 T | 0.001 | 14 / 5 | 0.2935 s | 0.0263 s | **0.0082 s** | 0.0147 s | **0.0025 s** |
+| 200 qubits, depth 40, 12 T | 0.001 | 12 / 11 | 1.0932 s | **0.0445 s** | 0.1350 s | **0.0287 s** | 0.0351 s |
+| 24 qubits, depth 20, 16 T | 0.001 | 16 / 8 | 0.0128 s | 0.0161 s | **0.0088 s** | 0.0084 s | **0.0027 s** |
+| 24 qubits, depth 20, 20 T | 0.001 | 15 / 13 | 0.0145 s | **0.0483 s** | 0.2000 s | **0.0205 s** | 0.0524 s |
+| 24 qubits, depth 20, 24 T | 0.001 | 15 / 13 | 0.0150 s | **0.0527 s** | 0.2135 s | **0.0175 s** | 0.0559 s |
+| 40 qubits, depth 20, 24 T | 0.001 | 14 / 11 | 0.0325 s | **0.0347 s** | 0.0631 s | **0.0132 s** | 0.0162 s |
 
 Plainly: once a circuit is compiled, Clifft samples faster than Qevedo on
-the circuits with few T gates, 2.8–9.4× on the first six rows (at any
-shot count and thread count measured). Clifft keeps fewer qubits active
-(5 where Qevedo keeps 10–14) and runs each shot through a compact plan.
-Qevedo samples faster on the T-heavy 24-qubit circuits (2.1–4.8× at
-100,000 shots) and at 200 qubits (up to 5× on one thread), and needs no
-separate compile: counting Clifft's compile, Qevedo's whole run is
-faster at 1,000 and 10,000 shots on every circuit but one (24 qubits,
-16 T, 10,000 shots on one thread: 1.29× Clifft's compile and sample),
-while at 100,000 shots Clifft's compile plus sample is faster on five of
-the nine. Clifft's kernels use AVX-512; Qevedo's x86-64 wheels use AVX2.
+the circuits with few T gates, 1.5–9.3× on the 24-, 60- and 100-qubit
+rows with 10–16 T (at every shot count and thread count measured).
+Clifft keeps fewer qubits active (5 where Qevedo keeps 10–14) and runs
+each shot through a compact plan. Qevedo samples faster on the T-heavy
+24-qubit circuits (1.3–9.1×; 5.0–9.1× at 100,000 shots), at 200 qubits
+from 10,000 shots up (up to 4.8× on one thread; Clifft is faster there at
+1,000 shots) and on the 40-qubit, 24-T circuit from 10,000 shots up. It
+needs no separate compile: counting Clifft's compile, Qevedo's whole run
+is faster at 1,000 and 10,000 shots on every circuit, while at 100,000
+shots Clifft's compile plus sample is faster on four of the nine on one
+thread (24 qubits 10 T and 16 T, both 60-qubit rows; 1.15–2.23×). The
+peak column is that of a one-shot run, which makes no early copies
+(`MIN_WORK`). Clifft's kernels use AVX-512; Qevedo's x86-64 wheels use AVX2.
 
 **Early measurements** (0.1.24, `nearclifford/hoist.rs`). Until 0.1.23
 the T-heavy rows were where Qevedo lost badly: the dense part only
@@ -627,6 +630,25 @@ made only where the dense part would otherwise reach 16 qubits (1 MiB of
 amplitudes), and those circuits run as before. Paired against 0.1.23 on
 the same machine (`compare_noisy_builds.py`,
 `results/noisy_nearclifford_before_after*.csv`): at 10,000 shots the T-heavy circuits take 0.837 (24 qubits, 16 T), 0.157 (20 T), 0.032 (24 T: 2.86 → 0.087 s) and 0.050 (40 qubits, 24 T) of 0.1.23's time on one thread (medians of paired ratios over 5 rounds; 0.041-0.953 on 4 threads), and 0.04-0.21 at one shot from 20 T up; the circuits without copies time as before (40-round rechecks 0.983-1.025, one shot 0.958-1.023) and keep 0.1.23's counts for a seed.
+
+**Cheaper small groups** (0.1.25, `nearclifford/noisy.rs`). Once errors
+and the final measurements have split the shots, most groups hold one
+shot or a few, and each step of such a group used to gather a column of
+bits into a fresh vector: on the 24-qubit, 10-T circuit at 10,000 shots
+that was 180,000 allocations, about a quarter of the run's instructions,
+against a tenth in the dense kernels. Steps now read and write each live
+shot's row in place, reuse two buffers per batch, keep a group's own
+dense state in its `Arc`, and flip the rows of a 50/50 measurement's
+outcomes with a mask instead of a branch on each shot's coin (that
+branch alone mispredicted 941,000 times on the 200-qubit circuit). The
+random draws are the same, so the counts for a seed are 0.1.24's (78
+seeded runs). Paired against 0.1.24 (`compare_noisy_builds.py`,
+`results/noisy_nearclifford_before_after*.csv`), 10,000 shots, medians of
+paired ratios over 7 rounds: 0.549–0.924 on one thread (24 qubits 16 T
+0.549, 40 qubits 24 T 0.553, 24 qubits 10 T 0.793, 200 qubits 0.924) and
+0.566–0.973 on four, with two 60-qubit four-thread cases at 1.057 and
+1.046 that read 0.862 and 0.945 over 40 rounds; one shot 0.906–1.024
+(rechecks of the three cases above 1.03: 0.981–1.009 over 30 rounds).
 
 Earlier changes, in short: since 0.1.9 the shared frame's work is
 compiled once into a program that one group of shots at a time runs

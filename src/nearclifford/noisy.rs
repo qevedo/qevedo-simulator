@@ -776,17 +776,42 @@ impl Shots {
     }
 
     /// Per live shot, bit `k` of its row (for a check: whether its frame
-    /// anticommutes with it).
-    fn bits(&self, k: usize) -> Vec<u64> {
+    /// anticommutes with it), written into `out`, one word per word of
+    /// slots. `run` keeps one such buffer for all its groups.
+    fn bits_into(&self, k: usize, out: &mut Vec<u64>) {
         let (w, b) = (k / 64, k % 64);
-        let mut out = vec![0u64; self.words];
+        out.clear();
+        out.resize(self.words, 0);
         for s in super::set_bits(&self.alive) {
             out[s / 64] |= (self.rows[s * self.width + w] >> b & 1) << (s % 64);
         }
+    }
+
+    #[cfg(test)]
+    fn bits(&self, k: usize) -> Vec<u64> {
+        let mut out = Vec::new();
+        self.bits_into(k, &mut out);
         out
     }
 
+    /// Call `f` with the slot and the row of every live shot, in order.
+    /// The steps that read and write single bits of each shot's row (the
+    /// measurements) go through this rather than through columns gathered
+    /// into vectors: most groups hold one shot or a few, and allocating
+    /// and freeing those vectors at every step was a third of the run.
+    fn for_each_live(&mut self, mut f: impl FnMut(usize, &mut [u64])) {
+        for w in 0..self.words {
+            let mut live = self.alive[w];
+            while live != 0 {
+                let s = w * 64 + live.trailing_zeros() as usize;
+                live &= live - 1;
+                f(s, &mut self.rows[s * self.width..(s + 1) * self.width]);
+            }
+        }
+    }
+
     /// Set bit `k` of every live shot's row to that shot's bit in `bits`.
+    #[cfg(test)]
     fn write(&mut self, k: usize, bits: &[u64]) {
         let (w, b) = (k / 64, k % 64);
         for s in super::set_bits(&self.alive) {
@@ -807,10 +832,7 @@ impl Shots {
 
     /// Flip `row` in the register of shot `s`.
     fn flip(&mut self, s: usize, row: &Row) {
-        let register = &mut self.rows[s * self.width..(s + 1) * self.width];
-        for &(w, bits) in row {
-            register[w] ^= bits;
-        }
+        xor_row(&mut self.rows[s * self.width..(s + 1) * self.width], row);
     }
 
     /// Flip `row` in the registers of the shots in `mask`.
@@ -820,6 +842,29 @@ impl Shots {
         }
         for s in super::set_bits(mask) {
             self.flip(s, row);
+        }
+    }
+
+    /// [`Shots::flip_all`] for a mask of coin flips (a 50/50 measurement's
+    /// effective outcomes): a word of the row at a time, over every live
+    /// shot, with the shot's bit of `mask` as a mask rather than a branch.
+    /// Shot by shot, a branch on the coin mispredicted half the time (the
+    /// 200-qubit benchmark circuit ran 3% slower than with the old column
+    /// steps, on 13% fewer instructions), and a masked pass over the row
+    /// for every shot mispredicted the end of that short loop instead
+    /// (3.1M mispredictions against the column steps' 2.4M; this form
+    /// 2.0M).
+    fn flip_where(&mut self, mask: &[u64], row: &Row) {
+        for &(w, bits) in row {
+            for (word, &m) in mask.iter().enumerate() {
+                let mut live = self.alive[word];
+                while live != 0 {
+                    let b = live.trailing_zeros() as usize;
+                    live &= live - 1;
+                    self.rows[(word * 64 + b) * self.width + w] ^=
+                        bits & (m >> b & 1).wrapping_neg();
+                }
+            }
         }
     }
 
@@ -854,7 +899,15 @@ impl Shots {
         }
         self.words = count.div_ceil(64);
         self.rows.truncate(self.words * 64 * width);
-        self.alive = super::valid(count);
+        // As `valid(count)`, in place.
+        self.alive.truncate(self.words);
+        for (w, a) in self.alive.iter_mut().enumerate() {
+            *a = if (w + 1) * 64 <= count {
+                u64::MAX
+            } else {
+                (1 << (count % 64)) - 1
+            };
+        }
     }
 
     /// As [`Group::split_off`].
@@ -901,6 +954,9 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
     // The allocation that the next dense measurement writes into: the one
     // its state leaves behind, when no other group shares it.
     let mut spare = Vec::new();
+    // Word buffers for the steps' masks over the shots, reused by every
+    // group (see `Shots::for_each_live`).
+    let (mut flips, mut effective) = (Vec::new(), Vec::new());
     let mut stack = vec![Task {
         pc: 0,
         dense,
@@ -938,30 +994,26 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
                         if grown.is_some() {
                             Arc::make_mut(&mut dense).grow();
                         }
-                        let flips = group.bits(check);
+                        group.bits_into(check, &mut flips);
                         let (count, n_flipped) = (group.count(), popcount(&flips));
                         if n_flipped == 0 || n_flipped == count {
                             return n_flipped != 0;
                         }
+                        // The minority: the flipped shots, or the others.
                         let leaving = 2 * n_flipped <= count;
+                        if !leaving {
+                            for (f, a) in flips.iter_mut().zip(&group.alive) {
+                                *f = a & !*f;
+                            }
+                        }
                         if let Some(row) = grown {
                             // The whole group takes the majority's sign, and
                             // the minority the Z on the new qubit, which
                             // turns that sign into theirs (see `Op::Rotate`).
-                            let mask = if leaving {
-                                flips
-                            } else {
-                                and_not(&group.alive, &flips)
-                            };
-                            group.flip_all(&mask, row);
+                            group.flip_all(&flips, row);
                             return !leaving;
                         }
-                        let mask = if leaving {
-                            flips
-                        } else {
-                            and_not(&group.alive, &flips)
-                        };
-                        split(&dense, group.split_off(&mask, false), leaving);
+                        split(&dense, group.split_off(&flips, false), leaving);
                         !leaving
                     });
                     if !p.is_identity() {
@@ -974,25 +1026,33 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
                     check,
                     fixed,
                 } => {
-                    let fixed = if fixed { u64::MAX } else { 0 };
-                    let outcomes: Vec<u64> = group.bits(check).iter().map(|f| f ^ fixed).collect();
-                    group.write(group.record(clbit), &outcomes);
+                    let record = group.record(clbit);
+                    group.for_each_live(|_, register| {
+                        let outcome = bit(register, check) ^ fixed;
+                        set_bit(register, record, outcome);
+                    });
                 }
                 &Act::MeasureFrame {
                     clbit,
                     check,
                     ref row,
                 } => {
-                    let flips = group.bits(check);
-                    let effective: Vec<u64> = group
-                        .alive
-                        .iter()
-                        .map(|a| rng.random::<u64>() & a)
-                        .collect();
-                    group.flip_all(&effective, row);
-                    let outcomes: Vec<u64> =
-                        effective.iter().zip(&flips).map(|(e, f)| e ^ f).collect();
-                    group.write(group.record(clbit), &outcomes);
+                    // One random word per word of slots, as the draws were
+                    // made before (the same counts for a seed).
+                    effective.clear();
+                    effective.extend(group.alive.iter().map(|a| rng.random::<u64>() & a));
+                    let record = group.record(clbit);
+                    // Outcomes, then the shots' X_d. In either order: the
+                    // row holds later checks only (see `link`), never this
+                    // step's check or a record bit.
+                    debug_assert!(row.iter().all(|&(w, bits)| {
+                        bits == 0 || w * 64 + 63 - (bits.leading_zeros() as usize) < group.first
+                    }));
+                    group.for_each_live(|s, register| {
+                        let one = effective[s / 64] >> (s % 64) & 1 == 1;
+                        set_bit(register, record, one ^ bit(register, check));
+                    });
+                    group.flip_where(&effective, row);
                 }
                 &Act::MeasureDense {
                     clbit,
@@ -1006,14 +1066,14 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
                     let outcome = decided.take().unwrap_or_else(|| {
                         // Draw each shot's effective outcome; a group with
                         // both splits, the shots of outcome 1 leaving.
-                        let flips = group.bits(check);
-                        let mut effective = vec![0u64; group.words];
-                        for s in super::set_bits(&group.alive) {
-                            effective[s / 64] |= ((rng.random::<f64>() < one) as u64) << (s % 64);
-                        }
-                        let outcomes: Vec<u64> =
-                            effective.iter().zip(&flips).map(|(e, f)| e ^ f).collect();
-                        group.write(group.record(clbit), &outcomes);
+                        effective.clear();
+                        effective.resize(group.words, 0);
+                        let record = group.record(clbit);
+                        group.for_each_live(|s, register| {
+                            let drawn = rng.random::<f64>() < one;
+                            effective[s / 64] |= (drawn as u64) << (s % 64);
+                            set_bit(register, record, drawn ^ bit(register, check));
+                        });
                         let (count, n_ones) = (group.count(), popcount(&effective));
                         if n_ones == 0 || n_ones == count {
                             return n_ones != 0;
@@ -1032,22 +1092,25 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
                     // |0>.
                     let flip = outcome ^ negative;
                     let buffer = std::mem::take(&mut spare);
-                    let new = Arc::new(dense.retired(*p, eigenvalue, probability, flip, buffer));
-                    if let Ok(old) = Arc::try_unwrap(std::mem::replace(&mut dense, new)) {
-                        spare = old.amps;
+                    if let Some(state) = Arc::get_mut(&mut dense) {
+                        // The group's own state: the old amplitudes become
+                        // the spare, with no new `Arc`.
+                        let new = state.retired(*p, eigenvalue, probability, flip, buffer);
+                        spare = std::mem::replace(&mut state.amps, new.amps);
+                    } else {
+                        dense = Arc::new(dense.retired(*p, eigenvalue, probability, flip, buffer));
                     }
                     if flip {
-                        let alive = group.alive.clone();
-                        group.flip_all(&alive, row);
+                        group.for_each_live(|_, register| xor_row(register, row));
                     }
                 }
                 // The reset's measurement writes the new scratch bit of every
                 // live shot, so it needs no clearing.
                 Act::Scratch => group.scratch += 1,
                 Act::ResetFix(row) => {
-                    let ones = group.bits(group.record(usize::MAX));
+                    group.bits_into(group.record(usize::MAX), &mut flips);
                     group.scratch -= 1;
-                    group.flip_all(&ones, row);
+                    group.flip_all(&flips, row);
                 }
                 Act::Noise { p, sites } => noise(&mut group, &mut rng, *p, sites),
             }
@@ -1105,8 +1168,22 @@ fn popcount(words: &[u64]) -> usize {
     words.iter().map(|w| w.count_ones() as usize).sum()
 }
 
-fn and_not(a: &[u64], b: &[u64]) -> Vec<u64> {
-    a.iter().zip(b).map(|(a, b)| a & !b).collect()
+/// Bit `k` of a shot's row.
+fn bit(register: &[u64], k: usize) -> bool {
+    register[k / 64] >> (k % 64) & 1 == 1
+}
+
+/// Set bit `k` of a shot's row to `value`.
+fn set_bit(register: &mut [u64], k: usize, value: bool) {
+    let word = &mut register[k / 64];
+    *word = *word & !(1 << (k % 64)) | (value as u64) << (k % 64);
+}
+
+/// Flip `row` in a shot's register.
+fn xor_row(register: &mut [u64], row: &Row) {
+    for &(w, bits) in row {
+        register[w] ^= bits;
+    }
 }
 
 #[cfg(test)]
@@ -1368,6 +1445,89 @@ mod tests {
                 let other = group.split_off(&mask, rng.random::<bool>());
                 stack.push((other, gone));
                 stack.push((group, kept));
+            }
+        }
+    }
+
+    #[test]
+    fn per_shot_measurement_steps_match_the_column_steps() {
+        // The measurement steps as `run` does them, one live shot at a time
+        // (`for_each_live` with `bit`, `set_bit`, `xor_row`), against the
+        // column form they replaced (`bits`, `write`, `flip_all`), on groups
+        // with dead slots (as splits leave them) and rows across words.
+        let mut rng = Pcg64::seed_from_u64(5);
+        for (checks, clbits, shots) in [(3usize, 2usize, 1usize), (70, 9, 150), (130, 64, 300)] {
+            let mut ours = Shots::new(checks, shots, clbits, 0);
+            let bits = checks + clbits;
+            for k in 0..bits {
+                let column: Vec<u64> = ours.alive.iter().map(|a| rng.random::<u64>() & a).collect();
+                ours.write(k, &column);
+            }
+            for a in ours.alive.iter_mut() {
+                *a &= !(rng.random::<u64>() & rng.random::<u64>());
+            }
+            let mut theirs = Shots {
+                alive: ours.alive.clone(),
+                rows: ours.rows.clone(),
+                ..ours
+            };
+            for step in 0..60 {
+                let check = rng.random_range(0..checks);
+                let record = checks + rng.random_range(0..clbits);
+                // Rows hold check bits only (they come from `rows`), never
+                // a record bit.
+                let row: Row = (0..checks.div_ceil(64))
+                    .map(|w| {
+                        let valid = if (w + 1) * 64 <= checks {
+                            u64::MAX
+                        } else {
+                            (1 << (checks % 64)) - 1
+                        };
+                        (w, rng.random::<u64>() & valid)
+                    })
+                    .collect();
+                let effective: Vec<u64> =
+                    ours.alive.iter().map(|a| rng.random::<u64>() & a).collect();
+                match step % 3 {
+                    // A fixed outcome, flipped by the check.
+                    0 => {
+                        let fixed = rng.random::<bool>();
+                        ours.for_each_live(|_, register| {
+                            let outcome = bit(register, check) ^ fixed;
+                            set_bit(register, record, outcome);
+                        });
+                        let mask = if fixed { u64::MAX } else { 0 };
+                        let outcomes: Vec<u64> =
+                            theirs.bits(check).iter().map(|f| f ^ mask).collect();
+                        theirs.write(record, &outcomes);
+                    }
+                    // A 50/50 measurement in the frame.
+                    1 => {
+                        ours.for_each_live(|s, register| {
+                            let one = effective[s / 64] >> (s % 64) & 1 == 1;
+                            set_bit(register, record, one ^ bit(register, check));
+                        });
+                        ours.flip_where(&effective, &row);
+                        let flips = theirs.bits(check);
+                        theirs.flip_all(&effective, &row);
+                        let outcomes: Vec<u64> =
+                            effective.iter().zip(&flips).map(|(e, f)| e ^ f).collect();
+                        theirs.write(record, &outcomes);
+                    }
+                    // A row flipped in every live shot.
+                    _ => {
+                        ours.for_each_live(|_, register| xor_row(register, &row));
+                        let alive = theirs.alive.clone();
+                        theirs.flip_all(&alive, &row);
+                    }
+                }
+                for s in super::super::set_bits(&ours.alive) {
+                    let width = ours.width;
+                    assert_eq!(
+                        ours.rows[s * width..(s + 1) * width],
+                        theirs.rows[s * width..(s + 1) * width]
+                    );
+                }
             }
         }
     }

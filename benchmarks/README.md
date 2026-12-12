@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.23 vs 0.1.24 and `_recheck`, on the binaries that changed; earlier 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.24 vs 0.1.25 and `_recheck`; earlier 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -368,7 +368,15 @@ qubit each gate touches.
 `mps`, `nearclifford`, `pauliprop`, `stabilizer`, including its Stim
 `detectors` mode) from two directories of binaries in alternation, 9
 rounds, and records each build's best time and the median of the
-per-round ratios. Since 0.1.24, `examples_before_after.csv` compares
+per-round ratios. Since 0.1.25, `examples_before_after.csv` compares
+0.1.24 (HEAD before the change, built from `git archive`) with 0.1.25's
+cheaper noisy groups, both for x86-64-v3, 7 rounds: nine of ten binaries'
+`.text` changed (the noisy code is linked into each; only `bandwidth` is
+byte-identical), medians 0.982-1.058; `examples_before_after_recheck.csv`
+reruns the four above 1.03 (state vector random 26 f32, Pauli propagation
+20 steps, noisy stabilizer d = 21, Stim detectors d = 21) for 30 rounds:
+0.979-1.008. None of them runs the changed code. Before that (0.1.24),
+`examples_before_after.csv` compared
 0.1.23 (HEAD before the change, built from `git archive`) with 0.1.24's
 early measurements, both for x86-64-v3, on the binaries whose `.text`
 changed (`shots`, `mps`, `nearclifford`; `bench`, `pauliprop`,
@@ -423,7 +431,16 @@ millisecond, so one tick is 1.6%.
 circuits) from two Python environments with the two builds installed, in
 alternation, 5 rounds, best of 3 per process.
 `noisy_nearclifford_before_after.csv` and `..._1shot.csv` now compare
-0.1.23 with 0.1.24 (early measurements): the five benchmark circuits and the sweep's three rates, which get no copies, read 0.769-1.086 (medians of paired ratios, 5 rounds) and 0.983-1.025 in 40-round rechecks of the 24-qubit (10 T), 60- and 100-qubit cases (`noisy_nearclifford_before_after_recheck.csv`); the T-heavy circuits 0.032-0.837 on one thread and 0.041-0.953 on four. One shot (10 rounds, after `MIN_WORK` was added): 0.958-1.023 on the circuits without copies, 0.041-0.388 from 20 T up. The 10,000-shot file was measured before `MIN_WORK`, which changes nothing at that many shots. The paragraph
+0.1.24 with 0.1.25 (no allocation per step for small groups; same counts
+for a seed): at 10,000 shots, medians of paired ratios over 7 rounds, one
+thread 0.549-0.924 on every circuit, four threads 0.566-0.973 but for two
+60-qubit cases (1.057, 1.046) that read 0.862 and 0.945 in a 40-round
+recheck; the 200-qubit circuit 0.922 / 0.963 (one / four threads) over 30
+rounds (`..._recheck.csv`). One shot, 10 rounds: 0.906-1.024 but for three
+sub-millisecond four-thread cases (1.031-1.046), 0.981-1.009 in 30-round
+rechecks (`..._1shot_recheck.csv`). The sentences below describe the files
+as they were before.
+Before that they compared 0.1.23 with 0.1.24 (early measurements): the five benchmark circuits and the sweep's three rates, which get no copies, read 0.769-1.086 (medians of paired ratios, 5 rounds) and 0.983-1.025 in 40-round rechecks of the 24-qubit (10 T), 60- and 100-qubit cases (`noisy_nearclifford_before_after_recheck.csv`); the T-heavy circuits 0.032-0.837 on one thread and 0.041-0.953 on four. One shot (10 rounds, after `MIN_WORK` was added): 0.958-1.023 on the circuits without copies, 0.041-0.388 from 20 T up. The 10,000-shot file was measured before `MIN_WORK`, which changes nothing at that many shots. The paragraph
 below describes the files as they were before.
 Then `noisy_nearclifford_before_after.csv` compared 0.1.13 with the build
 released as 0.1.14, whose changes are on the noiseless path (the noisy
