@@ -60,7 +60,7 @@ use rand_pcg::Pcg64;
 use rayon::prelude::*;
 
 use super::dense::{Dense, Pauli};
-use super::{Group, Kind, Leaf, NearClifford, Step, decompose, retire_plan};
+use super::{Group, Kind, Leaves, NearClifford, Step, decompose, retire_plan};
 use crate::circuit::{Instruction, Noise};
 use crate::stabilizer::Clifford;
 
@@ -676,7 +676,7 @@ pub(super) fn sample(
     clbits: usize,
     seed: u64,
     (min_peak, min_work): (usize, f64),
-) -> Result<Vec<Leaf>, String> {
+) -> Result<Leaves, String> {
     let (mut ops, mut peak, mut gates) = compile(base, instructions, &[], clbits)?;
     // Where the dense part reaches `min_peak` qubits and the run has at
     // least `min_work` amplitudes' worth of dense work (shots times the
@@ -690,7 +690,8 @@ pub(super) fn sample(
             (ops, peak, gates) = compile(base, instructions, &copies, clbits)?;
         }
     }
-    let clbits = clbits + copies.len();
+    // The leaves keep the circuit's own `clbits` bits of each record.
+    let (keep, clbits) = (clbits, clbits + copies.len());
     let (acts, checks) = link(&ops, &gates, base.n);
     // The most resets in progress at once (each `Scratch` is closed by its
     // `ResetFix` after the measurement in between, so at most one).
@@ -719,10 +720,15 @@ pub(super) fn sample(
         .into_par_iter()
         .map(|(shots, seed)| {
             let group = Shots::new(checks, shots, clbits, scratch);
-            run(&acts, base.dense.clone(), group, peak, seed)
+            run(&acts, base.dense.clone(), group, (peak, keep), seed)
         })
-        .flatten_iter()
-        .collect();
+        .reduce(
+            || Leaves::new(keep),
+            |mut a, b| {
+                a.append(b);
+                a
+            },
+        );
     Ok(leaves)
 }
 
@@ -922,17 +928,30 @@ impl Shots {
         other
     }
 
-    /// One leaf per live shot: its classical bits.
-    fn leaves(&self, peak: usize) -> Vec<Leaf> {
-        super::set_bits(&self.alive)
-            .map(|s| {
-                let row = &self.rows[s * self.width..(s + 1) * self.width];
-                let clbits = (self.first..self.first + self.clbits)
-                    .map(|k| row[k / 64] >> (k % 64) & 1 == 1)
-                    .collect();
-                (clbits, 1, peak)
-            })
-            .collect()
+    /// Add one leaf per live shot to `leaves`: the first `keep` of its
+    /// classical bits, copied from its row a word at a time.
+    #[inline(never)]
+    fn leaves_into(&self, keep: usize, leaves: &mut Leaves) {
+        debug_assert!(keep <= self.clbits && leaves.words == keep.div_ceil(64));
+        let (word, shift) = (self.first / 64, self.first % 64);
+        for s in super::set_bits(&self.alive) {
+            let row = &self.rows[s * self.width..(s + 1) * self.width];
+            let record = leaves.push(1);
+            for (j, out) in record.iter_mut().enumerate() {
+                // Row bits `first + 64 j ..`: the rest of one word and, if
+                // the classical bits are not word-aligned, the start of the
+                // next.
+                let mut w = row[word + j] >> shift;
+                if shift > 0 && word + j + 1 < row.len() {
+                    w |= row[word + j + 1] << (64 - shift);
+                }
+                let left = keep - 64 * j;
+                if left < 64 {
+                    w &= (1 << left) - 1;
+                }
+                *out = w;
+            }
+        }
     }
 }
 
@@ -947,10 +966,18 @@ struct Task {
 }
 
 /// Take the shots of `group`, in state `dense`, through the program, one
-/// group at a time (depth first), and return one leaf per shot.
-fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) -> Vec<Leaf> {
+/// group at a time (depth first), and return one leaf per shot with the
+/// first `keep` of its classical bits.
+fn run(
+    acts: &[Act],
+    dense: Arc<Dense>,
+    group: Shots,
+    (peak, keep): (usize, usize),
+    seed: u64,
+) -> Leaves {
     let mut rng = Pcg64::seed_from_u64(seed);
-    let mut leaves = Vec::new();
+    let mut leaves = Leaves::new(keep);
+    leaves.peak = peak;
     // The allocation that the next dense measurement writes into: the one
     // its state leaves behind, when no other group shares it.
     let mut spare = Vec::new();
@@ -1116,7 +1143,7 @@ fn run(acts: &[Act], dense: Arc<Dense>, group: Shots, peak: usize, seed: u64) ->
             }
             pc += 1;
         }
-        leaves.extend(group.leaves(peak));
+        group.leaves_into(keep, &mut leaves);
     }
     leaves
 }
@@ -1417,9 +1444,23 @@ mod tests {
                         assert_eq!(column[slot / 64] >> (slot % 64) & 1 == 1, bit);
                     }
                 }
-                let leaves = group.leaves(0);
-                for (leaf, &id) in leaves.iter().zip(&ids) {
-                    assert_eq!(leaf.0, reference[id][checks..checks + clbits]);
+                // Leaves with all the classical bits, or all but the last
+                // (as when early measurements' scratch bits follow them).
+                for keep in [clbits, clbits - 1] {
+                    let mut leaves = Leaves::new(keep);
+                    group.leaves_into(keep, &mut leaves);
+                    assert_eq!(leaves.len(), ids.len());
+                    for (leaf, &id) in ids.iter().enumerate() {
+                        let record = leaves.record(leaf);
+                        let bits: Vec<bool> = (0..keep)
+                            .map(|c| record[c / 64] >> (c % 64) & 1 == 1)
+                            .collect();
+                        assert_eq!(bits, reference[id][checks..checks + keep]);
+                        // Nothing past the kept bits.
+                        assert!(
+                            (keep..record.len() * 64).all(|c| record[c / 64] >> (c % 64) & 1 == 0)
+                        );
+                    }
                 }
                 if ids.len() == 1 {
                     continue;

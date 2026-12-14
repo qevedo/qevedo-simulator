@@ -893,6 +893,32 @@ shots, which the splits saved many times over. The draws are unchanged,
 so the counts for a seed are 0.1.12's; the noisy cases take 0.22-0.60 of
 its time.
 
+**Counts from packed records** (0.1.26, `Leaves` in `nearclifford/mod.rs`).
+Both paths end with a leaf per group of shots that share a record, and
+with noise that is about one leaf per shot (errors split most shots off
+on their own). Each leaf was a `Vec<bool>`, turned into a `String` one
+`char` at a time and inserted into a `BTreeMap`: two allocations per
+shot, and about a fifth of the instructions of a 10,000-shot run of the
+24-qubit 10-T circuit (callgrind: 15.8M of 75M outside the sampler).
+Leaves now write their records into one buffer of words (classical bit
+`c` at bit `c % 64` of word `c / 64`; the noisy path copies them out of
+each shot's row a word at a time, leaving out the scratch bits of early
+copies). The counts sort them as `u64` keys (up to 64 classical bits),
+`u128` keys (up to 128) or indices, sum equal runs, and write one string
+per distinct record, as ASCII bytes set at the ones' positions, inserted
+in order into the map. Building the map with `BTreeMap::from_iter` instead
+ran fewer instructions (63M against 78M at 10,000 shots, since each
+insert compares strings down the tree) but made the 24-qubit 20-T circuit
+4% slower on one thread in paired runs: its few hundred KB of temporary
+buffers raise glibc's dynamic mmap threshold, which changes where the
+128 KB dense states of that circuit are allocated (with the threshold
+pinned by `MALLOC_MMAP_THRESHOLD_`, the same build was 0.91 of 0.1.25's
+time). Allocations per shot matter more here than instructions: the
+inserting version is 0.79 of 0.1.25's time on that 10-T circuit at
+10,000 shots and 0.65 at 100,000 (Rust, one thread) with more
+instructions. The draws are unchanged, so the counts for a seed are
+0.1.25's.
+
 **Correctness** (`tests/nearclifford.rs`, plus unit tests of the dense
 kernels):
 - expectation values of random Pauli strings after random circuits over the

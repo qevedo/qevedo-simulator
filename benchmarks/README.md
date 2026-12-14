@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.24 vs 0.1.25 and `_recheck`; earlier 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.25 vs 0.1.26 and `_recheck`; earlier 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -368,7 +368,15 @@ qubit each gate touches.
 `mps`, `nearclifford`, `pauliprop`, `stabilizer`, including its Stim
 `detectors` mode) from two directories of binaries in alternation, 9
 rounds, and records each build's best time and the median of the
-per-round ratios. Since 0.1.25, `examples_before_after.csv` compares
+per-round ratios. Since 0.1.26, `examples_before_after.csv` compares
+0.1.25 (HEAD before the change, built from `git archive`) with 0.1.26's
+packed counts, both for x86-64-v3, on the binaries whose `.text` changed
+(`shots`, `mps`, `nearclifford`, `stabilizer`; `bench`, `pauliprop`,
+`bandwidth`, `kernels`, `l2` are byte-identical), 9 rounds: medians
+0.955-1.146; `examples_before_after_recheck.csv` reruns the four above
+1.03 (noiseless `nearclifford` at 10,000 shots, stabilizer d = 51 with
+and without noise, Stim detectors d = 21) for 30 rounds: 0.961-1.026.
+Only `nearclifford` runs the changed code. Before that (0.1.25), `examples_before_after.csv` compared
 0.1.24 (HEAD before the change, built from `git archive`) with 0.1.25's
 cheaper noisy groups, both for x86-64-v3, 7 rounds: nine of ten binaries'
 `.text` changed (the noisy code is linked into each; only `bandwidth` is
@@ -431,6 +439,18 @@ millisecond, so one tick is 1.6%.
 circuits) from two Python environments with the two builds installed, in
 alternation, 5 rounds, best of 3 per process.
 `noisy_nearclifford_before_after.csv` and `..._1shot.csv` now compare
+0.1.25 with 0.1.26 (packed counts; same counts for a seed), 7 and 10
+rounds: at 10,000 shots one thread 0.796-0.977 and four threads
+0.791-0.987, except 24 qubits 10 T on four threads (1.535), 24 qubits
+20 T on four (1.093) and 24 qubits 24 T on one (1.048), which read 0.960,
+1.016 and 1.026 in 40-60-round rechecks (`..._recheck.csv`, which also
+holds the other 24-qubit rows of those runs: 24 qubits 10 T on one
+thread read 1.073 over 40 rounds and 0.999 over 60). One shot:
+0.956-1.028 but for 24 qubits 16 T on one thread (1.074) and 40 qubits
+24 T (1.108 four threads, 1.033 one), 0.994-1.013 over 30-60 rounds
+(`..._1shot_recheck.csv`); an A/A run of the 16-T case (the old build in
+two environments, 60 rounds) read 1.089 and 1.022, so differences of
+this size at one shot are noise on this VM. Before that they compared
 0.1.24 with 0.1.25 (no allocation per step for small groups; same counts
 for a seed): at 10,000 shots, medians of paired ratios over 7 rounds, one
 thread 0.549-0.924 on every circuit, four threads 0.566-0.973 but for two

@@ -7,6 +7,75 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-14 — Counts from packed records on the near-Clifford backend (0.1.26)
+
+**What.**
+- *Packed leaves* (`Leaves` in `src/nearclifford/mod.rs`): the ends of a
+  run's branches write their classical bits into one buffer of words
+  (bit `c` at bit `c % 64` of word `c / 64`) with a count per leaf and
+  one peak, instead of a `(Vec<bool>, count, peak)` per leaf. The
+  noiseless tree (`branch`, `sample_frames`, `Group::leaves`) and the
+  noisy path (`Shots::leaves_into`, which copies each shot's classical
+  bits out of its row a word at a time and leaves out the scratch bits
+  of early copies; batches joined with `reduce`) both fill it.
+- *Counts* (`Leaves::counts`): records sort as `u64` keys up to 64
+  classical bits, `u128` up to 128, indices above; equal runs are summed;
+  one string per distinct record, written as ASCII bytes at the ones'
+  positions, is inserted in order into the map.
+- Same random draws in the same order, so the counts for a seed are
+  0.1.25's.
+
+**Why.** Next item 1 (Clifft's per-shot lead on few-T circuits) first:
+early copies below `MIN_PEAK` = 16 still lose after 0.1.25's cheaper
+groups (Rust, one thread, 10k shots: 24 q 10 T 1.40, 100 q 1.38, 200 q
+2.75; was 1.9-3.6×), so the threshold stays. A callgrind profile of the
+24-qubit 10-T run at 10k shots (75.2M instructions) then showed where the
+per-shot time goes: about 15.8M (21%) building counts outside the sampler
+(a `Vec<bool>` and a `String` per shot, a `BTreeMap` insert with string
+comparisons), 8.2M (11%) in `Shots::split_off`, and only about 12% in the
+dense kernels. Counts were Next item 2, the cheapest verifiable win, and
+touch every near-Clifford run.
+
+**Measured** (4-vCPU Xeon VM, x86-64-v3 builds, 0.1.25 from `git archive`
+against this tree, both at version 0.1.26 for `.text` comparisons).
+Counts and peaks identical to 0.1.25 on 216 seeded runs (18 circuits incl.
+a mid-circuit measurement and reset, 70- and 130-qubit records, p = 0,
+1e-3, 1e-2; 1, 777, 10k shots; 1 and 4 threads; 2 seeds) and 60 more with
+early copies forced on and off. Instructions (Rust, one thread): 24 q 10 T
+75.2M → 77.7M at 10k shots, 550M → 584M at 100k; 24 q 24 T 600M → 587M;
+200 q 613M → 594M; 100 q at 1k shots 101.3M → 100.1M. Rust wall time, 16
+alternated pairs: 24 q 10 T 0.785 (10k shots) and 0.649 (100k), 200 q
+0.939, 24 q 20 T 0.905. Python (`compare_noisy_builds.py`,
+`results/noisy_nearclifford_before_after*.csv`), 10k shots, medians of
+paired ratios over 7 rounds: one thread 0.796-0.977, four threads
+0.791-0.987, but three cases that read 1.048-1.535 and then 0.960-1.026
+over 40-60 rounds (24 q 24 T one thread 1.026 is the highest); one shot
+(10 rounds) 0.956-1.028, the three above 1.03 at 0.994-1.013 over 30-60
+rounds (an A/A of one of them read 1.089). Examples
+(`compare_examples.py`, the four binaries whose `.text` changed): 9 rounds
+0.955-1.146, the four above 1.03 at 0.961-1.026 over 30 rounds. The Clifft
+table (`bench_noisy_nearclifford.py`) was not rerun this run; it is still
+0.1.25's. Tests: Rust and Python suites pass (329 Python tests); 1 new unit
+test, 1 extended; three mutations (no mask on the kept bits, reversed
+string, unsummed runs) each fail 9-10 tests.
+
+**Learned.** The first version built the map with `BTreeMap::from_iter`
+from a sorted list: 63.3M instructions on 24 q 10 T (−16%), fewer
+mispredictions and cache misses, but 24 q 20 T on one thread read 4%
+slower over 60 rounds. Code alignment (`-align-all-functions=6` on both
+builds), `#[cold]` placement and a cold-heap first-call effect were ruled
+out; pinning glibc's mmap threshold (`MALLOC_MMAP_THRESHOLD_=131072`) for
+both builds turned it into 0.909. `from_iter`'s temporary list and sort
+scratch, mmapped and freed each run, raise glibc's dynamic threshold and
+change where that circuit's 128 KB dense states live. The shipped version
+inserts in order (no large temporaries): more instructions, never more
+than 3% slower. Allocations per shot, not instructions, set the time on
+these circuits.
+
+**Next.** `Shots::split_off`'s ~8 allocations per shot (Next item 1a); a
+bulk map build without large temporaries (Next item 2); dense states at
+exactly the mmap threshold (Next item 6).
+
 ## 2026-12-12 — Cheaper steps for small groups on the noisy near-Clifford path (0.1.25)
 
 **What.**

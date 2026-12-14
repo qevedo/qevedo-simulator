@@ -51,6 +51,7 @@ mod dense;
 mod hoist;
 mod noisy;
 
+use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,7 +61,7 @@ use rand_pcg::Pcg64;
 
 use crate::circuit::{Circuit, Gate, Instruction};
 use crate::matrix::Matrix;
-use crate::simulator::{RunResult, bitstring};
+use crate::simulator::RunResult;
 use crate::stabilizer::{Clifford, Tableau, lower};
 
 use dense::{Dense, Pauli};
@@ -756,9 +757,149 @@ fn binomial(rng: &mut impl Rng, n: usize, p: f64) -> usize {
     (0..n).filter(|_| rng.random::<f64>() < p).count()
 }
 
-/// The end of one branch of a measurement tree: a classical record, how many
+/// The ends of a run's branches: one classical record per leaf, how many
 /// shots ended with it, and the peak number of active qubits on the way.
-type Leaf = (Vec<bool>, usize, usize);
+///
+/// The records are packed into one buffer, `words` words a leaf (classical
+/// bit `c` at bit `c % 64` of word `c / 64`), so a leaf costs no allocation
+/// of its own. Noisy runs end with about one leaf per shot (errors split
+/// most shots off on their own), and a `Vec<bool>` per leaf, turned into a
+/// `String` and inserted into a `BTreeMap` (one string comparison per
+/// level), was about a fifth of the instructions of a 10,000-shot run of
+/// the 24-qubit, 10-T benchmark circuit. [`Leaves::counts`] sorts the
+/// packed records instead and writes a string for each distinct one only.
+#[derive(Debug, Default)]
+struct Leaves {
+    words: usize,
+    records: Vec<u64>,
+    counts: Vec<usize>,
+    peak: usize,
+}
+
+impl Leaves {
+    /// No leaves yet, for records of `clbits` classical bits.
+    fn new(clbits: usize) -> Leaves {
+        Leaves {
+            words: clbits.div_ceil(64),
+            ..Leaves::default()
+        }
+    }
+
+    /// Add a leaf of `count` shots with a zero record, and return the
+    /// record to write.
+    fn push(&mut self, count: usize) -> &mut [u64] {
+        let start = self.records.len();
+        self.records.resize(start + self.words, 0);
+        self.counts.push(count);
+        &mut self.records[start..]
+    }
+
+    /// Add a leaf of `count` shots with these classical bits.
+    fn push_bits(&mut self, clbits: &[bool], count: usize) {
+        let record = self.push(count);
+        for (c, &bit) in clbits.iter().enumerate() {
+            record[c / 64] |= (bit as u64) << (c % 64);
+        }
+    }
+
+    /// Take the leaves of `other`, which must have records of the same
+    /// size.
+    fn append(&mut self, mut other: Leaves) {
+        debug_assert!(
+            self.counts.is_empty() || other.counts.is_empty() || self.words == other.words
+        );
+        if self.counts.is_empty() {
+            other.peak = other.peak.max(self.peak);
+            *self = other;
+            return;
+        }
+        self.records.append(&mut other.records);
+        self.counts.append(&mut other.counts);
+        self.peak = self.peak.max(other.peak);
+    }
+
+    fn len(&self) -> usize {
+        self.counts.len()
+    }
+
+    fn record(&self, leaf: usize) -> &[u64] {
+        &self.records[leaf * self.words..(leaf + 1) * self.words]
+    }
+
+    /// The counts of the records' first `clbits` bits (the rest are the
+    /// scratch outcomes of early measurements, see `hoist`, and must be
+    /// zero here: the noisy path leaves them out when packing), keyed by
+    /// bit strings with classical bit 0 on the right.
+    ///
+    /// Records compare as numbers with their last word most significant,
+    /// so equal records sort next to each other and one string is written
+    /// per distinct record.
+    #[cold]
+    #[inline(never)]
+    fn counts(&self, clbits: usize) -> BTreeMap<String, usize> {
+        // Written as bytes, ones by their set bits: collecting `char`s
+        // cost about 750 instructions per 24-bit string.
+        let string = |record: &[u64]| -> String {
+            let mut bytes = vec![b'0'; clbits];
+            for (w, &word) in record.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    bytes[clbits - 1 - (64 * w + bits.trailing_zeros() as usize)] = b'1';
+                    bits &= bits - 1;
+                }
+            }
+            String::from_utf8(bytes).expect("ASCII")
+        };
+        let key = |leaf: usize| -> u128 {
+            self.record(leaf)
+                .iter()
+                .rev()
+                .fold(0, |key, &w| key << 64 | w as u128)
+        };
+        // Records of one word (up to 64 classical bits, the usual case)
+        // sort as `u64` keys, of two as `u128`, longer ones as indices.
+        // Inserted in order straight into the map: collecting into a list
+        // first (and `BTreeMap::from_iter`'s own list and sort) costs
+        // fresh pages for buffers of a few hundred KB on every run.
+        let mut counts = BTreeMap::new();
+        match self.words {
+            0 | 1 => tally((0..self.len()).map(|leaf| (key(leaf) as u64, self.counts[leaf])))
+                .into_iter()
+                .for_each(|(key, count)| {
+                    counts.insert(string(&[key]), count);
+                }),
+            2 => tally((0..self.len()).map(|leaf| (key(leaf), self.counts[leaf])))
+                .into_iter()
+                .for_each(|(key, count)| {
+                    counts.insert(string(&[key as u64, (key >> 64) as u64]), count);
+                }),
+            _ => {
+                use rayon::prelude::*;
+                let mut order: Vec<usize> = (0..self.len()).collect();
+                order.par_sort_unstable_by(|&a, &b| {
+                    self.record(a).iter().rev().cmp(self.record(b).iter().rev())
+                });
+                for run in order.chunk_by(|&a, &b| self.record(a) == self.record(b)) {
+                    let count = run.iter().map(|&leaf| self.counts[leaf]).sum();
+                    counts.insert(string(self.record(run[0])), count);
+                }
+            }
+        }
+        counts
+    }
+}
+
+/// The distinct keys of `(key, count)` pairs, in order, with their counts
+/// summed.
+fn tally<K: Ord + Copy + Send>(pairs: impl Iterator<Item = (K, usize)>) -> Vec<(K, usize)> {
+    use rayon::prelude::*;
+    let mut pairs: Vec<(K, usize)> = pairs.collect();
+    pairs.par_sort_unstable_by_key(|&(key, _)| key);
+    pairs
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|run| (run[0].0, run.iter().map(|&(_, count)| count).sum()))
+        .collect()
+}
 
 /// What a Z measurement does to a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -887,7 +1028,7 @@ fn branch(
     shots: usize,
     seed: u64,
     mut clbits: Vec<bool>,
-) -> Vec<Leaf> {
+) -> Leaves {
     let mut rng = Pcg64::seed_from_u64(seed);
     loop {
         if !pending.is_empty()
@@ -977,11 +1118,13 @@ fn branch(
                 branch(other, other_pending, tail, ones, seed1, other_clbits),
             )
         };
-        zeros.extend(ones_leaves);
+        zeros.append(ones_leaves);
         return zeros;
     }
-    let peak = state.peak_active_qubits();
-    vec![(clbits, shots, peak)]
+    let mut leaves = Leaves::new(clbits.len());
+    leaves.push_bits(&clbits, shots);
+    leaves.peak = state.peak_active_qubits();
+    leaves
 }
 
 /// A group of shots that share the frame `C` and the dense part `φ`, each
@@ -1159,17 +1302,16 @@ impl Group {
     }
 
     /// One leaf per live shot: its classical bits.
-    fn leaves(&self, peak: usize) -> Vec<Leaf> {
-        set_bits(&self.alive)
-            .map(|s| {
-                let clbits = self
-                    .records
-                    .chunks_exact(self.words)
-                    .map(|column| column[s / 64] >> (s % 64) & 1 == 1)
-                    .collect();
-                (clbits, 1, peak)
-            })
-            .collect()
+    fn leaves(&self, peak: usize) -> Leaves {
+        let mut leaves = Leaves::new(self.records.len().checked_div(self.words).unwrap_or(0));
+        leaves.peak = peak;
+        for s in set_bits(&self.alive) {
+            let record = leaves.push(1);
+            for (c, column) in self.records.chunks_exact(self.words).enumerate() {
+                record[c / 64] |= (column[s / 64] >> (s % 64) & 1) << (c % 64);
+            }
+        }
+        leaves
     }
 
     /// Move the shots in `mask` (alive, and not all of them) into a group
@@ -1463,7 +1605,7 @@ fn sample_frames(
     mut pending: Vec<(usize, usize)>,
     mut group: Group,
     seed: u64,
-) -> Vec<Leaf> {
+) -> Leaves {
     let mut rng = Pcg64::seed_from_u64(seed);
     // Frames start without errors; from here on every Clifford prepended
     // to the shared frame must reach them.
@@ -1480,7 +1622,7 @@ fn sample_frames(
                 || sample_frames(state, pending, group, own_seed),
                 || sample_frames(other, other_pending, other_group, seed),
             );
-            leaves.extend(more);
+            leaves.append(more);
             return leaves;
         }
     }
@@ -1554,7 +1696,7 @@ fn run_with(
     result.stats.gate_seconds = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let leaves = if shots == 0 {
-        Vec::new()
+        Leaves::new(circuit.num_clbits)
     } else if circuit.has_noise() {
         noisy::sample(
             &base,
@@ -1574,25 +1716,16 @@ fn run_with(
             vec![false; circuit.num_clbits],
         )
     };
-    let mut counts = std::collections::BTreeMap::new();
-    let mut peak = 0;
-    for (bits, count, leaf_peak) in leaves {
-        // With noise, the bits after the circuit's own are the scratch
-        // outcomes of early measurements (see `hoist`).
-        *counts
-            .entry(bitstring(&bits[..circuit.num_clbits]))
-            .or_default() += count;
-        peak = peak.max(leaf_peak);
-    }
-    result.counts = counts;
+    result.counts = leaves.counts(circuit.num_clbits);
     result.stats.measure_seconds = start.elapsed().as_secs_f64();
-    result.stats.peak_active_qubits = Some(peak);
+    result.stats.peak_active_qubits = Some(leaves.peak);
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulator::bitstring;
 
     /// The chosen bits of `column`, one at a time, as `extract` gathered
     /// them before [`CompressPlan`].
@@ -1603,6 +1736,63 @@ mod tests {
             out[i / 64] |= (column[s / 64] >> (s % 64) & 1) << (i % 64);
         }
         out
+    }
+
+    #[test]
+    fn packed_leaves_count_like_one_string_per_leaf() {
+        // Leaves with records of 0 to 200 bits (the `u128` path up to two
+        // words, the sorted-index path above), few distinct records (many
+        // repeats) or many, with counts above one as the noiseless tree
+        // makes, against a string per leaf added into a map one at a time
+        // (the tally before `Leaves`).
+        let mut rng = Pcg64::seed_from_u64(5);
+        for clbits in [0, 1, 7, 63, 64, 65, 127, 128, 129, 200] {
+            for distinct in [1, 3, 50, 1000] {
+                let pool: Vec<Vec<bool>> = (0..distinct)
+                    .map(|_| (0..clbits).map(|_| rng.random::<bool>()).collect())
+                    .collect();
+                let mut leaves = Leaves::new(clbits);
+                let mut expected = BTreeMap::new();
+                for _ in 0..500 {
+                    let bits = &pool[rng.random_range(0..distinct)];
+                    let count = if rng.random::<bool>() {
+                        1
+                    } else {
+                        rng.random_range(1..9)
+                    };
+                    // Half the leaves written through `push`, half from
+                    // bools, so both packings are checked.
+                    if rng.random::<bool>() {
+                        leaves.push_bits(bits, count);
+                    } else {
+                        let record = leaves.push(count);
+                        for (c, &bit) in bits.iter().enumerate() {
+                            if bit {
+                                record[c / 64] |= 1 << (c % 64);
+                            }
+                        }
+                    }
+                    *expected.entry(bitstring(bits)).or_default() += count;
+                }
+                // Appending halves gives the same as one buffer.
+                let mut halves = Leaves::new(clbits);
+                let mut second = Leaves::new(clbits);
+                for leaf in 0..leaves.len() {
+                    let half = if leaf % 2 == 0 {
+                        &mut halves
+                    } else {
+                        &mut second
+                    };
+                    half.push(leaves.counts[leaf])
+                        .copy_from_slice(leaves.record(leaf));
+                }
+                halves.append(second);
+                assert_eq!(leaves.counts(clbits), expected, "{clbits} bits");
+                assert_eq!(halves.counts(clbits), expected, "{clbits} bits, appended");
+            }
+        }
+        // No leaves: no counts.
+        assert!(Leaves::new(5).counts(5).is_empty());
     }
 
     #[test]

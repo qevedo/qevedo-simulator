@@ -650,6 +650,25 @@ paired ratios over 7 rounds: 0.549–0.924 on one thread (24 qubits 16 T
 1.046 that read 0.862 and 0.945 over 40 rounds; one shot 0.906–1.024
 (rechecks of the three cases above 1.03: 0.981–1.009 over 30 rounds).
 
+**Counts without a string per shot** (0.1.26, `nearclifford/mod.rs`). With
+noise, nearly every shot ends in a group of its own, and each one's
+classical bits became a `Vec<bool>`, then a `String`, then an entry in the
+counts map: two allocations per shot and about a fifth of the
+instructions of a 10,000-shot run of the 24-qubit, 10-T circuit. The
+records now go into one buffer of words, are sorted as integers, and get a
+string only once per distinct outcome. The random draws are the same, so
+the counts for a seed are 0.1.25's (276 seeded runs). Paired against
+0.1.25 (`compare_noisy_builds.py`, `results/noisy_nearclifford_before_after*.csv`),
+10,000 shots, medians of paired ratios over 7 rounds: 0.796–0.977 on one
+thread and 0.791–0.987 on four, except three cases that read 0.960–1.026
+in 40-60-round rechecks (24 qubits 24 T on one thread is the slowest at
+1.026); one shot 0.956–1.028, its three cases above 1.03 at 0.994–1.013
+over 30-60 rounds. In Rust on one thread (16 alternated pairs) the
+24-qubit 10-T circuit takes 0.785 of 0.1.25's time at 10,000 shots and
+0.649 at 100,000. The gain is mostly fewer allocations: this version runs
+slightly more instructions than 0.1.25 on that circuit (77.7M against
+75.2M), because each distinct outcome is still inserted into the map.
+
 Earlier changes, in short: since 0.1.9 the shared frame's work is
 compiled once into a program that one group of shots at a time runs
 through; 0.1.10 added AVX2 dense kernels; since 0.1.11 a shot keeps one
