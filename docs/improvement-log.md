@@ -64,7 +64,11 @@ by a test that hangs.
 
 **Release.** 0.1.26 never reached PyPI (its macOS arm64 wheel job found
 no runner on 2026-12-14), so 0.1.27 also publishes 0.1.26's packed
-near-Clifford records.
+near-Clifford records. The change's CI run lost its macOS job the
+same way (no runner acquired in 15 minutes); one rerun of that job passed.
+The Release run of 2af5fde (49773211829) then built all five wheels and
+the sdist and published 0.1.27 to PyPI. qevedo.com commit 9288019 adds
+the 0.1.26 and 0.1.27 methods entries.
 
 **Learned.** The order of inserts into a std `BTreeMap` decides its
 cost: largest first gets most of `from_iter`'s saving (−10.4M against

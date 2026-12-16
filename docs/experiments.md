@@ -347,6 +347,7 @@ what new fact would justify another attempt.
 
 ## Method lessons
 
+- **macOS arm64 runners can be unavailable** (2026-12-14 and 2026-12-16): a job "not acquired by Runner of type hosted" is cancelled after 15 minutes and fails the run without any code at fault. On 2026-12-16 one `rerun-failed-jobs` of the CI run passed, and the Release run that followed got its macOS wheel; check `check-runs/<job>/annotations` before treating a red CI as a regression.
 - **`compare_noisy_builds.py` needs `clifft` in both venvs** (2026-12-16): its child imports `bench_noisy_nearclifford`, which imports Clifft at module level; without it every case fails after the first spawn. `pip install clifft stim` into both venvs first.
 - **Kill hung mutation tests by PID** (2026-12-16): the test binary of `cargo test --release --lib` ran from `target/release/build/qvd/<hash>/out/`, so `pkill -f deps/qvd-` missed it; `ps aux | grep qvd-` then `kill <pid>`.
 - **A/A on the one-shot rows before calling a regression** (2026-12-16): 0.5-5 ms one-shot cases read up to 1.033 old-against-old over 30 rounds; anything inside that is noise.
