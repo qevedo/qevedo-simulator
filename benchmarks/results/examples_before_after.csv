@@ -1,13 +1,18 @@
 case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
-shots 24 qubits 1M shots,9,0.895,0.912,1.019,0.981
-mps random 100 depth 16 chi 128,9,3.948,4.024,1.019,0.955
-mps qft 100,9,0.064,0.067,1.047,1.029
-nearclifford 100 qubits 24 T,9,0.262,0.234,0.893,0.993
-nearclifford 100 qubits 24 T 10k shots,9,0.3,0.338,1.127,1.059
-nearclifford 100 qubits 24 T 100k shots,9,0.645,0.674,1.045,0.997
-stabilizer d21,9,0.026,0.025,0.962,1.000
-stabilizer d51,9,0.272,0.299,1.099,1.038
-stabilizer d21 noise 0.001,9,0.033,0.032,0.970,1.000
-stabilizer d51 noise 0.001,9,0.35,0.358,1.023,1.146
-stim detectors d21 (sample),9,0.053,0.053,1.000,1.054
-stim detectors d51 (sample),9,0.663,0.663,1.000,0.993
+statevector random 26 f32,9,2.187,2.173,0.994,0.993
+statevector qft 26 f32,9,0.78,0.786,1.008,1.008
+statevector random 25 f64,9,1.919,1.823,0.950,0.999
+shots 24 qubits 1M shots,9,0.862,0.686,0.796,0.790
+mps random 100 depth 16 chi 128,9,3.918,3.908,0.997,1.034
+mps qft 100,9,0.059,0.057,0.966,0.986
+nearclifford 100 qubits 24 T,9,0.235,0.253,1.077,1.017
+nearclifford 100 qubits 24 T 10k shots,9,0.324,0.305,0.941,0.937
+nearclifford 100 qubits 24 T 100k shots,9,0.622,0.595,0.957,1.022
+pauliprop 20 steps 0.2,9,0.128,0.14,1.094,1.000
+pauliprop 5 steps 1.2,9,0.392,0.439,1.120,1.030
+stabilizer d21,9,0.03,0.027,0.900,0.967
+stabilizer d51,9,0.299,0.308,1.030,0.997
+stabilizer d21 noise 0.001,9,0.032,0.033,1.031,1.031
+stabilizer d51 noise 0.001,9,0.429,0.408,0.951,0.995
+stim detectors d21 (sample),9,0.049,0.05,1.020,1.000
+stim detectors d51 (sample),9,0.706,0.687,0.973,0.979

@@ -669,6 +669,23 @@ over 30-60 rounds. In Rust on one thread (16 alternated pairs) the
 slightly more instructions than 0.1.25 on that circuit (77.7M against
 75.2M), because each distinct outcome is still inserted into the map.
 
+**Counts maps filled from the largest outcome down** (0.1.27,
+`simulator.rs`, every backend). The standard library's B-tree compares a
+new key with each node's keys from the left, so the in-order inserts above
+compared every outcome with every key on its path. The distinct outcomes
+now go in from the largest down, one comparison per level, with no
+temporary buffers; the state-vector, stabilizer and MPS backends share the
+same code, which also writes each string as bytes instead of a `Vec<bool>`
+and `char`s. The map is the same (counts identical to 0.1.26 on 36 seeded
+runs). On one thread the 24-qubit, 10-T circuit at 10,000 shots runs
+67.1M instructions instead of 77.4M. Paired against 0.1.26
+(`compare_examples.py`, `results/examples_before_after.csv`, 9 rounds),
+the state vector's `shots` example (24 qubits, 1M shots, mostly distinct
+outcomes) takes 0.790 of the time (0.862 → 0.686 s); the noisy
+near-Clifford circuits at 10,000 shots read 0.83–1.02 in paired medians
+after 20-40-round rechecks, and one-shot runs are unchanged within the
+VM's noise.
+
 Earlier changes, in short: since 0.1.9 the shared frame's work is
 compiled once into a program that one group of shots at a time runs
 through; 0.1.10 added AVX2 dense kernels; since 0.1.11 a shot keeps one

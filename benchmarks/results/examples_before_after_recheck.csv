@@ -1,5 +1,4 @@
 case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
-nearclifford 100 qubits 24 T 10k shots,30,0.292,0.283,0.969,1.026
-stabilizer d51,30,0.271,0.278,1.026,1.014
-stabilizer d51 noise 0.001,30,0.377,0.36,0.955,1.019
-stim detectors d21 (sample),30,0.049,0.046,0.939,0.961
+mps random 100 depth 16 chi 128,25,3.797,3.738,0.984,0.994
+pauliprop 5 steps 1.2,25,0.357,0.344,0.964,1.024
+stabilizer d21 noise 0.001,25,0.029,0.031,1.069,1.026

@@ -61,7 +61,7 @@ use rand_pcg::Pcg64;
 
 use crate::circuit::{Circuit, Gate, Instruction};
 use crate::matrix::Matrix;
-use crate::simulator::RunResult;
+use crate::simulator::{RunResult, counts_from_sorted, record_string};
 use crate::stabilizer::{Clifford, Tableau, lower};
 
 use dense::{Dense, Pauli};
@@ -837,19 +837,6 @@ impl Leaves {
     #[cold]
     #[inline(never)]
     fn counts(&self, clbits: usize) -> BTreeMap<String, usize> {
-        // Written as bytes, ones by their set bits: collecting `char`s
-        // cost about 750 instructions per 24-bit string.
-        let string = |record: &[u64]| -> String {
-            let mut bytes = vec![b'0'; clbits];
-            for (w, &word) in record.iter().enumerate() {
-                let mut bits = word;
-                while bits != 0 {
-                    bytes[clbits - 1 - (64 * w + bits.trailing_zeros() as usize)] = b'1';
-                    bits &= bits - 1;
-                }
-            }
-            String::from_utf8(bytes).expect("ASCII")
-        };
         let key = |leaf: usize| -> u128 {
             self.record(leaf)
                 .iter()
@@ -858,34 +845,39 @@ impl Leaves {
         };
         // Records of one word (up to 64 classical bits, the usual case)
         // sort as `u64` keys, of two as `u128`, longer ones as indices.
-        // Inserted in order straight into the map: collecting into a list
-        // first (and `BTreeMap::from_iter`'s own list and sort) costs
-        // fresh pages for buffers of a few hundred KB on every run.
-        let mut counts = BTreeMap::new();
+        // The distinct records go into the map from the largest down, with
+        // no list collected first (see `counts_from_sorted`).
+        let string = |record: &[u64]| record_string(record, clbits);
         match self.words {
-            0 | 1 => tally((0..self.len()).map(|leaf| (key(leaf) as u64, self.counts[leaf])))
-                .into_iter()
-                .for_each(|(key, count)| {
-                    counts.insert(string(&[key]), count);
-                }),
-            2 => tally((0..self.len()).map(|leaf| (key(leaf), self.counts[leaf])))
-                .into_iter()
-                .for_each(|(key, count)| {
-                    counts.insert(string(&[key as u64, (key >> 64) as u64]), count);
-                }),
+            0 | 1 => counts_from_sorted(
+                tally((0..self.len()).map(|leaf| (key(leaf) as u64, self.counts[leaf])))
+                    .into_iter()
+                    .rev()
+                    .map(|(key, count)| (string(&[key]), count)),
+            ),
+            2 => counts_from_sorted(
+                tally((0..self.len()).map(|leaf| (key(leaf), self.counts[leaf])))
+                    .into_iter()
+                    .rev()
+                    .map(|(key, count)| (string(&[key as u64, (key >> 64) as u64]), count)),
+            ),
             _ => {
                 use rayon::prelude::*;
                 let mut order: Vec<usize> = (0..self.len()).collect();
                 order.par_sort_unstable_by(|&a, &b| {
                     self.record(a).iter().rev().cmp(self.record(b).iter().rev())
                 });
-                for run in order.chunk_by(|&a, &b| self.record(a) == self.record(b)) {
-                    let count = run.iter().map(|&leaf| self.counts[leaf]).sum();
-                    counts.insert(string(self.record(run[0])), count);
-                }
+                counts_from_sorted(
+                    order
+                        .chunk_by(|&a, &b| self.record(a) == self.record(b))
+                        .rev()
+                        .map(|run| {
+                            let count = run.iter().map(|&leaf| self.counts[leaf]).sum();
+                            (string(self.record(run[0])), count)
+                        }),
+                )
             }
         }
-        counts
     }
 }
 

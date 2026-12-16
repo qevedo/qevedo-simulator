@@ -7,6 +7,77 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-16 — Counts maps filled from the largest outcome down (0.1.27)
+
+**What.** `src/simulator.rs`: `counts_from_sorted` builds a counts map
+from distinct outcomes given largest first; `record_string` writes the
+bitstring of a packed record as bytes from its set bits (ignoring bits
+past the classical bits). `counts_from_keys`, shared by the state-vector,
+stabilizer and MPS backends, now walks its sorted keys from the end, one
+run of equal keys at a time, and formats each with `record_string`
+instead of a `Vec<bool>` and `char`s; `Leaves::counts` on the
+near-Clifford backend hands its sorted distinct records to
+`counts_from_sorted` in reverse. The map is the same; only the order of
+inserts changed. Tests: `record_strings_match_bit_by_bit_strings_and_ignore_bits_past_the_end`,
+`counts_from_keys_match_counts_inserted_one_shot_at_a_time` (1-128
+classical bits, 1-1000 distinct keys with repeats),
+`counts_from_sorted_keeps_every_outcome_given_largest_first`.
+
+**Why.** Next item 2. The standard library's B-tree finds a key's place
+in each node by comparing it with the node's keys from the left. In-order
+inserts, as before, put each new key after all the others, so it was
+compared with every key on its path: on the 24-qubit 10-T noisy run at
+10k shots (nearly all outcomes distinct), 15.7M of 77.4M instructions
+(callgrind, one thread) went to map inserts and 28% to building counts.
+Inserted from the largest down, each key is smaller than all, so one
+comparison per level finds its place. `BTreeMap::from_iter` (tried and
+dropped on 2026-12-14) avoids the search, but its temporary list and sort
+scratch moved glibc's mmap threshold and slowed one circuit 4-10%; this
+allocates nothing but the map. The same in-order inserts were in the
+state-vector, stabilizer and MPS counts, so one change reaches every
+backend.
+
+**Measured** (4-vCPU Xeon VM; 0.1.26 from `git archive` against this
+tree). Instructions (Rust, one thread, 10k shots, x86-64-v3 builds):
+24 q 10 T 77.4M → 67.1M (inserts 15.7M → 4.8M, counts 21.6M → 10.9M),
+24 q 20 T 239.0M → 228.7M, 200 q 590.2M → 581.9M. Examples
+(`compare_examples.py`, 9 rounds, `results/examples_before_after.csv`):
+state vector `shots` 24 qubits 1M shots 0.862 → 0.686 s (median paired
+0.790); near-Clifford 100 q 24 T 10k shots 0.937; every other case
+0.967-1.034, the three at 1.03 or above rechecked over 25 rounds at
+0.994-1.026 (`examples_before_after_recheck.csv`). Python noisy
+near-Clifford (`compare_noisy_builds.py`, 7 rounds,
+`results/noisy_nearclifford_before_after*.csv`): 10k shots medians
+0.832-1.070, the rows above 1.03 at 0.892-1.020 over 20-40 rounds; one
+shot 0.837-1.170, rechecks 0.942-1.065, inside an A/A of the old build
+against itself on the same rows (0.945-1.033). Saved as written by the
+script: the 40-round 60-qubit recheck (`noisy_nearclifford_before_after_recheck.csv`),
+the 60-round one-shot 24 q 10 T recheck (`..._1shot_recheck.csv`) and the
+A/A (`noisy_nearclifford_aa_1shot.csv`); the other rechecks were
+written to scratch files and are only summarized here. Counts identical to
+0.1.26 on 36 seeded Python runs (near-Clifford at p = 0, 1e-3, 1e-2 with
+1, 777 and 10k shots on 1 and 4 threads; state vector with 3-70
+classical bits up to 100k shots; 256,446 distinct outcomes in all). Rust
+and Python suites pass (323 passed, 6 skipped); two mutations (no mask
+past the classical bits; `<=` in the run search) are caught, the second
+by a test that hangs.
+
+**Release.** 0.1.26 never reached PyPI (its macOS arm64 wheel job found
+no runner on 2026-12-14), so 0.1.27 also publishes 0.1.26's packed
+near-Clifford records.
+
+**Learned.** The order of inserts into a std `BTreeMap` decides its
+cost: largest first gets most of `from_iter`'s saving (−10.4M against
+−14.4M instructions) with no buffers. On circuits whose outcomes are
+mostly distinct, counts were a large share of a run that profiles of the
+sampler alone never showed. One-shot timings under 5 ms need an A/A
+before any reading above 1.03 is believed.
+
+**Next.** `Shots::split_off`'s allocations (Next item 1a, now the largest
+item at 11%); one `String` allocation per distinct outcome and the key
+sort are what is left of counts (16%); re-measure the withdrawn
+comparisons under the rules (Next item 4).
+
 ## 2026-12-14 — Counts from packed records on the near-Clifford backend (0.1.26)
 
 **What.**

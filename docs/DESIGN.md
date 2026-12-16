@@ -134,7 +134,9 @@ memory.
 Sampling makes two passes over the state for any number of shots: parallel
 per-chunk probability sums, then sorted uniforms walked through the chunks
 in parallel. Counts are formed from integer keys sorted in parallel, and
-only distinct outcomes are formatted as strings. All sums accumulate in
+only distinct outcomes are formatted as strings, inserted into the result
+map from the largest down so that the B-tree finds each one's place with
+one comparison per level (`counts_from_sorted`). All sums accumulate in
 double precision. Circuits whose measurements all come at the end are
 simulated once; mid-circuit measurements and resets collapse the state and
 run shot by shot.

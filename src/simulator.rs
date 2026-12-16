@@ -216,17 +216,71 @@ fn count_outcomes(
 /// parallel, count runs, and format only the distinct keys.
 pub(crate) fn counts_from_keys(mut keys: Vec<u128>, num_clbits: usize) -> BTreeMap<String, usize> {
     use rayon::prelude::*;
-    let mut counts = BTreeMap::new();
     keys.par_sort_unstable();
-    let mut start = 0;
-    while start < keys.len() {
-        let key = keys[start];
-        let end = start + keys[start..].partition_point(|&k| k == key);
-        let clbits: Vec<bool> = (0..num_clbits).map(|c| (key >> c) & 1 == 1).collect();
-        counts.insert(bitstring(&clbits), end - start);
-        start = end;
+    // The runs of equal keys, from the largest key down (see
+    // `counts_from_sorted`).
+    let mut end = keys.len();
+    counts_from_sorted(std::iter::from_fn(|| {
+        let key = *keys[..end].last()?;
+        let start = keys[..end].partition_point(|&k| k < key);
+        let count = end - start;
+        end = start;
+        Some((
+            record_string(&[key as u64, (key >> 64) as u64], num_clbits),
+            count,
+        ))
+    }))
+}
+
+/// A counts map from its distinct outcomes, given from the largest string
+/// down (for strings of one length, as these are, the largest record
+/// first).
+///
+/// The standard library's B-tree finds a key's place in each node by
+/// comparing it with the node's keys from the left. A key larger than all
+/// the others, as in a map filled in increasing order, is compared with
+/// every key on its path: about 40 string comparisons for a map of 10,000
+/// 24-bit outcomes, and 28% of a 10,000-shot near-Clifford run's
+/// instructions, where most outcomes are distinct. Filled from the largest
+/// down, each new key is smaller than all, and its place is found with one
+/// comparison per level. `BTreeMap::from_iter` builds the tree with no
+/// search at all, but collects and sorts its input in buffers of a few
+/// hundred KB, whose mapping and unmapping moved glibc's mmap threshold and
+/// made one circuit 4-10% slower (docs/experiments.md, 2026-12-14); this
+/// allocates nothing but the map.
+pub(crate) fn counts_from_sorted(
+    descending: impl Iterator<Item = (String, usize)>,
+) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for (outcome, count) in descending {
+        debug_assert!(
+            counts
+                .first_key_value()
+                .is_none_or(|(first, _)| outcome < *first)
+        );
+        counts.insert(outcome, count);
     }
     counts
+}
+
+/// The bitstring of a record of classical bits packed into words (bit `c`
+/// is bit `c % 64` of word `c / 64`; bits past `clbits` are ignored),
+/// classical bit 0 on the right. Written as bytes, ones by their set bits:
+/// collecting `char`s cost about 750 instructions per 24-bit string.
+pub(crate) fn record_string(record: &[u64], clbits: usize) -> String {
+    let mut bytes = vec![b'0'; clbits];
+    for (w, &word) in record.iter().enumerate().take(clbits.div_ceil(64)) {
+        let mut bits = if clbits - 64 * w < 64 {
+            word & ((1 << (clbits - 64 * w)) - 1)
+        } else {
+            word
+        };
+        while bits != 0 {
+            bytes[clbits - 1 - (64 * w + bits.trailing_zeros() as usize)] = b'1';
+            bits &= bits - 1;
+        }
+    }
+    String::from_utf8(bytes).expect("ASCII")
 }
 
 pub(crate) fn bitstring(clbits: &[bool]) -> String {
@@ -424,4 +478,82 @@ fn run_on<T: Real>(
         *result.counts.entry(bitstring(&clbits)).or_default() += 1;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+
+    /// The bits of `key` as `bitstring` writes them, one `bool` at a time.
+    fn naive(key: u128, clbits: usize) -> String {
+        bitstring(&(0..clbits).map(|c| key >> c & 1 == 1).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn record_strings_match_bit_by_bit_strings_and_ignore_bits_past_the_end() {
+        let mut rng = Pcg64::seed_from_u64(7);
+        for clbits in [0, 1, 5, 24, 63, 64, 65, 100, 127, 128] {
+            for _ in 0..50 {
+                let key: u128 = rng.random();
+                let kept = if clbits == 128 {
+                    key
+                } else {
+                    key & ((1u128 << clbits) - 1)
+                };
+                // Bits past `clbits` set in the record are not written.
+                let record = [key as u64, (key >> 64) as u64];
+                assert_eq!(record_string(&record, clbits), naive(kept, clbits));
+            }
+        }
+        // Records longer than two words.
+        let record = [1u64 << 63, 0, 0b101];
+        let mut expected = vec![b'0'; 131];
+        for c in [63, 128, 130] {
+            expected[130 - c] = b'1';
+        }
+        assert_eq!(
+            record_string(&record, 131),
+            String::from_utf8(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn counts_from_keys_match_counts_inserted_one_shot_at_a_time() {
+        let mut rng = Pcg64::seed_from_u64(11);
+        for clbits in [1, 3, 24, 64, 65, 128] {
+            for distinct in [1, 2, 13, 1000] {
+                let pool: Vec<u128> = (0..distinct)
+                    .map(|_| {
+                        let key: u128 = rng.random();
+                        if clbits == 128 {
+                            key
+                        } else {
+                            key & ((1u128 << clbits) - 1)
+                        }
+                    })
+                    .collect();
+                // Shots drawn from the pool, so that keys repeat.
+                let keys: Vec<u128> = (0..3000)
+                    .map(|_| pool[rng.random_range(0..distinct)])
+                    .collect();
+                let mut expected = BTreeMap::new();
+                for &key in &keys {
+                    *expected.entry(naive(key, clbits)).or_insert(0usize) += 1;
+                }
+                let counts = counts_from_keys(keys, clbits);
+                assert_eq!(counts, expected, "{clbits} bits, {distinct} distinct");
+                assert_eq!(counts.values().sum::<usize>(), 3000);
+            }
+        }
+    }
+
+    #[test]
+    fn counts_from_sorted_keeps_every_outcome_given_largest_first() {
+        let outcomes: Vec<String> = (0..2000u32).map(|i| format!("{i:011b}")).collect();
+        let counts = counts_from_sorted(outcomes.iter().rev().map(|s| (s.clone(), s.len())));
+        assert_eq!(counts.len(), 2000);
+        assert!(counts.keys().eq(outcomes.iter()));
+        assert!(counts.values().all(|&c| c == 11));
+    }
 }
