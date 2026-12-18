@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "qvd"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "approx",
  "core_affinity",
