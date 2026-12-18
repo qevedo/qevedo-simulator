@@ -75,6 +75,13 @@ instructions a call) mixes in inlined callers; DHAT's block counts per
 site named the real sources in one run. The largest win was on the
 noisiest circuit, where each error drawn allocated.
 
+**Release.** 0.1.28 was committed and pushed, but its Release run
+(50269936354) failed before building: the macOS arm64 Python job of the
+workflow's CI stage was cancelled because no GitHub-hosted runner picked
+it up (the CI run of the same commit passed on macOS). Nothing was
+published; not rerun (the owner's call), and qevedo.com was left alone
+until a release reaches PyPI.
+
 **Next.** Clifft's lead on few-T circuits is now mostly the group loop
 (about 14M of 53M instructions on 24 q 10 T) and the counts strings
 (12.5M, which the public map type needs); read Clifft's plan for what it
