@@ -1,4 +1,5 @@
 case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
-mps random 100 depth 16 chi 128,25,3.797,3.738,0.984,0.994
-pauliprop 5 steps 1.2,25,0.357,0.344,0.964,1.024
-stabilizer d21 noise 0.001,25,0.029,0.031,1.069,1.026
+mps qft 100,30,0.063,0.065,1.032,0.979
+nearclifford 100 qubits 24 T 10k shots,30,0.301,0.299,0.993,1.000
+stabilizer d21,30,0.023,0.024,1.043,1.000
+stabilizer d21 noise 0.001,30,0.03,0.029,0.967,0.988

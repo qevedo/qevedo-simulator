@@ -1,0 +1,3 @@
+qubits,depth,t_count,p,shots,threads,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+24,20,24,0.001,10000,4,30,0.0206,0.0216,1.049,1.036
+24,20,24,0.001,10000,1,30,0.0613,0.0631,1.029,1.004

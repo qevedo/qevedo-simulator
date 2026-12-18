@@ -7,6 +7,80 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-18 — Splits into finished groups' buffers, errors without a vector (0.1.28)
+
+**What.** `src/nearclifford/noisy.rs`: `run` keeps the groups it has
+finished in a free list; `Shots::split_off` (through `extract`) copies
+the leaving shots into the `alive` and `rows` vectors of the last one
+instead of two fresh vectors, which were freed again when that group
+finished. `src/circuit.rs`: `Noise::for_each_error_qubit` (crate-private)
+calls `f(i, x, z)` for each qubit of a drawn error instead of returning a
+`Vec<(bool, bool)>`; `Noise::error` is now built on it, and the noisy
+near-Clifford `noise` step calls it directly, so an error no longer
+allocates. Same draws, same counts for a seed. The test
+`shot_rows_survive_splits_and_compaction` now splits into the buffers of
+finished groups, filled with random junk first.
+
+**Why.** Next item 1(a), passed over three times. A DHAT profile (Rust,
+one thread, 24 q 10 T, 10k shots) put 50,662 heap blocks in the whole
+run (circuit build and the 10k counts strings included): two per split
+(9,406) from `extract` and one per error drawn from `Noise::error`. The
+Next item's "~8 allocations per shot" was 0.1.25's figure; after 0.1.26
+and 0.1.27 most of the remaining blocks were these and the counts
+strings, which the public `BTreeMap<String, usize>` needs. Depth-first
+groups make the free list bounded: it never holds more groups than were
+waiting at once, and a reused buffer keeps the capacity it had then, so
+peak memory does not grow (DHAT peak: 1,559,909 bytes on both builds at
+24 q 10 T, 2,074,036 at 60 q p = 1e-2, 3,338,445 → 3,339,013 at 24 q
+24 T).
+
+**Measured** (4-vCPU Xeon VM; 0.1.27 from `git archive` against this
+tree, both for x86-64-v3). Heap blocks (DHAT, whole example): 24 q 10 T
+50,662 → 34,945; 60 q 12 T p = 1e-2 245,925 → 64,396. Instructions in
+`nearclifford::run` (callgrind, one thread, 10k shots): 24 q 10 T
+55.9M → 52.8M (−5.6%), 24 q 20 T 258.7M → 252.5M (−2.4%), 200 q 529.9M →
+503.4M (−5.0%), 60 q p = 1e-2 203.2M → 168.0M (−17.3%). Python
+(`compare_noisy_builds.py`, 7 rounds,
+`results/noisy_nearclifford_before_after.csv`): at 10k shots medians of
+paired ratios 0.888-1.076 (100 q one thread 0.888, 60 q p = 1e-2 four
+threads 0.901, 200 q 0.927 / 0.971); the three above 1.03 rechecked: 100
+q p = 1e-5 0.962 over 30 rounds (all five 100-qubit rows 0.915-0.993),
+24 q 20 T one thread 0.975 over 30, 24 q 24 T four threads 1.060 over
+30 and 1.017 over 60 (`..._recheck.csv`), against an A/A of the old
+build on that row of 1.036 over 30 (`noisy_nearclifford_aa.csv`). One
+shot (`..._1shot.csv`, 7 rounds): 0.939-1.178, the rows above 1.03 (24
+q 10 T four threads 1.178, 24 q 24 T 1.118 / 1.077) at 0.963-1.027 over
+40 rounds (`..._1shot_recheck.csv` holds the 24 q 24 T one; the 24 q
+10 T one read 1.000 / 0.963 and was written to a scratch file). Counts
+identical to 0.1.27 on 168 seeded Python runs (the six benchmark
+circuits and eight random circuits with `PAULI_CHANNEL_1`,
+`DEPOLARIZE2`, `PAULI_CHANNEL_2`, three-product correlated errors on two
+and three qubits, resets and mid-circuit measurements; 1, 777 and 10k
+shots, 1 and 4 threads, 2 seeds; 550,820 distinct outcomes) and on six
+circuits of a scratch Rust port of the benchmark's generator. Examples (`compare_examples.py`, native flags;
+`.text` changed in `shots`, `mps`, `nearclifford`, `stabilizer`,
+`quickstart`, the other five byte-identical): 9 rounds 0.972-1.061
+(`results/examples_before_after.csv`), the three at 1.03 or above (`mps
+qft 100`, noiseless `nearclifford` 10k shots, stabilizer d = 21) at
+0.979-1.000 over 30 (`..._recheck.csv`). Rust suite, clippy (Rust
+1.100.1) and the 329 Python tests pass. Mutations: not clearing the
+reused rows fails 1 test, not clearing the reused `alive` 7, the second
+`DEPOLARIZE2` qubit's letter on the first 4.
+
+**Learned.** The Next item's allocation count was stale: two earlier
+runs had already removed most of the per-shot allocations it named, and
+the instruction gain on the few-T row is 5.6%, not the 11% `split_off`
+showed inclusive. Callgrind's inclusive cost for `split_off` (6.7M, 1,425
+instructions a call) mixes in inlined callers; DHAT's block counts per
+site named the real sources in one run. The largest win was on the
+noisiest circuit, where each error drawn allocated.
+
+**Next.** Clifft's lead on few-T circuits is now mostly the group loop
+(about 14M of 53M instructions on 24 q 10 T) and the counts strings
+(12.5M, which the public map type needs); read Clifft's plan for what it
+does per shot (Next item 1b). Clifft 0.15.0 is out (the comparison table
+is 0.14's): rerun `bench_noisy_nearclifford.py` with it.
+
 ## 2026-12-16 — Counts maps filled from the largest outcome down (0.1.27)
 
 **What.** `src/simulator.rs`: `counts_from_sorted` builds a counts map

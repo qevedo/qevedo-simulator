@@ -368,7 +368,16 @@ qubit each gate touches.
 `mps`, `nearclifford`, `pauliprop`, `stabilizer`, including its Stim
 `detectors` mode) from two directories of binaries in alternation, 9
 rounds, and records each build's best time and the median of the
-per-round ratios. Since 0.1.27, `examples_before_after.csv` compares
+per-round ratios. Since 0.1.28, `examples_before_after.csv` compares
+0.1.27 (HEAD before the change, built from `git archive`) with 0.1.28's
+reused split buffers, both with the repository's native flags, on the
+binaries whose `.text` changed (`shots`, `mps`, `nearclifford`,
+`stabilizer`; `bench`, `pauliprop`, `bandwidth`, `kernels`, `l2` are
+byte-identical), 9 rounds: medians 0.972-1.061;
+`examples_before_after_recheck.csv` reruns the three at 1.03 or above
+(`mps qft 100`, noiseless `nearclifford` at 10,000 shots, stabilizer
+d = 21, with d = 21 noisy matched too) for 30 rounds: 0.979-1.000. None of
+them runs the changed code. Before that (0.1.27), it compared
 0.1.26 (HEAD before the change, built from `git archive`) with 0.1.27's
 counts maps filled largest first, both with the repository's native
 flags, on every example, 9 rounds: `shots` (24 qubits, 1M shots, the
@@ -446,6 +455,13 @@ millisecond, so one tick is 1.6%.
 circuits) from two Python environments with the two builds installed, in
 alternation, 5 rounds, best of 3 per process.
 `noisy_nearclifford_before_after.csv` and `..._1shot.csv` now compare
+0.1.27 with 0.1.28 (splits into finished groups' buffers, errors without
+a vector; same counts for a seed), 7 rounds: at 10,000 shots medians
+0.888-1.076, the rows above 1.03 at 0.962-1.017 over 30-60 rounds (the
+60-round 24 q 24 T one in `..._recheck.csv`, against an A/A of the old
+build on that row of 1.036 over 30, `noisy_nearclifford_aa.csv`); one
+shot 0.939-1.178, the rows above 1.03 at 0.963-1.027 over 40 rounds (24 q
+24 T in `..._1shot_recheck.csv`). Before that they compared
 0.1.26 with 0.1.27 (counts maps filled largest first; same counts for a
 seed), 7 rounds: at 10,000 shots medians 0.832-1.070, the rows above
 1.03 (60 qubits) at 0.920-1.020 over 40 rounds

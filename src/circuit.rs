@@ -356,8 +356,24 @@ impl Noise {
     /// target, `(true, true)` for Y. This is the readable form of the
     /// stabilizer sampler's inner loop, which inlines the common channels
     /// for speed; the near-Clifford backend, which draws far fewer errors,
-    /// uses it as it is.
+    /// uses it as it is (through
+    /// [`for_each_error_qubit`](Self::for_each_error_qubit)).
     pub fn error(&self, r: f64, k: u32) -> Vec<(bool, bool)> {
+        let mut error = Vec::with_capacity(self.arity());
+        self.for_each_error_qubit(r, k, |_, x, z| error.push((x, z)));
+        error
+    }
+
+    /// [`error`](Self::error) without the vector: `f(i, x, z)` for qubit `i`
+    /// of the target, in order. The near-Clifford backend's noise step
+    /// calls this once per error drawn; a `Vec` for each was a sixth of its
+    /// allocations (24 qubits, 10 T gates, 10,000 shots).
+    pub(crate) fn for_each_error_qubit(
+        &self,
+        r: f64,
+        k: u32,
+        mut f: impl FnMut(usize, bool, bool),
+    ) {
         // I, X, Y, Z coded 0..3, as in Stim's PAULI_CHANNEL_2 order.
         let letter = |code: usize| (code == 1 || code == 2, code == 2 || code == 3);
         // The first weight whose cumulative sum exceeds r; rounding can leave
@@ -375,6 +391,7 @@ impl Noise {
             }
             last
         };
+        let mut one = |i: usize, (x, z): (bool, bool)| f(i, x, z);
         match self {
             &Noise::Pauli1 { px, py, .. } => {
                 let code = if r < px {
@@ -384,21 +401,23 @@ impl Noise {
                 } else {
                     3
                 };
-                vec![letter(code)]
+                one(0, letter(code));
             }
             // The bits of k are (x_a, z_a, x_b, z_b), as in the sampler.
-            Noise::Depolarize2(_) => vec![(k & 1 == 1, k & 2 == 2), (k & 4 == 4, k & 8 == 8)],
+            Noise::Depolarize2(_) => {
+                one(0, (k & 1 == 1, k & 2 == 2));
+                one(1, (k & 4 == 4, k & 8 == 8));
+            }
             Noise::Pauli2(p) => {
                 let code = pick(&mut p.iter().copied()) + 1;
-                vec![letter(code / 4), letter(code % 4)]
+                one(0, letter(code / 4));
+                one(1, letter(code % 4));
             }
             Noise::Correlated(products) => {
                 let chosen = pick(&mut products.iter().map(|(p, _)| *p));
-                products[chosen]
-                    .1
-                    .bytes()
-                    .map(|c| (c == b'X' || c == b'Y', c == b'Z' || c == b'Y'))
-                    .collect()
+                for (i, c) in products[chosen].1.bytes().enumerate() {
+                    one(i, (c == b'X' || c == b'Y', c == b'Z' || c == b'Y'));
+                }
             }
         }
     }

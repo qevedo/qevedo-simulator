@@ -875,18 +875,28 @@ impl Shots {
     }
 
     /// A compact copy of the shots in `mask` (which must be alive), in
-    /// order.
-    fn extract(&self, mask: &[u64]) -> Shots {
+    /// order, written into the buffers of `free`'s last group if it has one
+    /// (see [`Shots::split_off`]).
+    fn extract(&self, mask: &[u64], free: &mut Vec<Shots>) -> Shots {
         let count = popcount(mask);
         let words = count.div_ceil(64);
-        let mut rows = Vec::with_capacity(words * 64 * self.width);
+        let (mut alive, mut rows) = free
+            .pop()
+            .map_or_else(Default::default, |old| (old.alive, old.rows));
+        rows.clear();
+        rows.reserve(words * 64 * self.width);
         for s in super::set_bits(mask) {
             rows.extend_from_slice(&self.rows[s * self.width..(s + 1) * self.width]);
         }
         rows.resize(words * 64 * self.width, 0);
+        alive.clear();
+        alive.resize(words, u64::MAX);
+        if !count.is_multiple_of(64) {
+            alive[words - 1] = (1 << (count % 64)) - 1;
+        }
         Shots {
             words,
-            alive: super::valid(count),
+            alive,
             rows,
             ..*self
         }
@@ -916,9 +926,17 @@ impl Shots {
         }
     }
 
-    /// As [`Group::split_off`].
-    fn split_off(&mut self, mask: &[u64], compact: bool) -> Shots {
-        let other = self.extract(mask);
+    /// As [`Group::split_off`], the leaving shots copied into the buffers
+    /// of a finished group from `free` when there is one. `run` keeps the
+    /// groups it has finished there: a split happens at most dense
+    /// measurements once the final ones start, and a fresh pair of vectors
+    /// for each (freed again when the group finishes) was 11% of the
+    /// instructions of a 24-qubit 10-T run at 10,000 shots, in `malloc` and
+    /// `free`. Groups run depth first, so the list holds at most as many
+    /// groups as were ever waiting on the stack at once, and a reused
+    /// buffer keeps the capacity it had then: no more memory than before.
+    fn split_off(&mut self, mask: &[u64], compact: bool, free: &mut Vec<Shots>) -> Shots {
+        let other = self.extract(mask, free);
         for (a, m) in self.alive.iter_mut().zip(mask) {
             *a &= !m;
         }
@@ -984,6 +1002,8 @@ fn run(
     // Word buffers for the steps' masks over the shots, reused by every
     // group (see `Shots::for_each_live`).
     let (mut flips, mut effective) = (Vec::new(), Vec::new());
+    // Finished groups, whose buffers the next splits copy into.
+    let mut free = Vec::new();
     let mut stack = vec![Task {
         pc: 0,
         dense,
@@ -1040,7 +1060,7 @@ fn run(
                             group.flip_all(&flips, row);
                             return !leaving;
                         }
-                        split(&dense, group.split_off(&flips, false), leaving);
+                        split(&dense, group.split_off(&flips, false, &mut free), leaving);
                         !leaving
                     });
                     if !p.is_identity() {
@@ -1105,7 +1125,7 @@ fn run(
                         if n_ones == 0 || n_ones == count {
                             return n_ones != 0;
                         }
-                        split(&dense, group.split_off(&effective, true), true);
+                        split(&dense, group.split_off(&effective, true, &mut free), true);
                         false
                     });
                     let (eigenvalue, probability) = if outcome {
@@ -1144,6 +1164,7 @@ fn run(
             pc += 1;
         }
         group.leaves_into(keep, &mut leaves);
+        free.push(group);
     }
     leaves
 }
@@ -1179,15 +1200,19 @@ fn noise(group: &mut Shots, rng: &mut Pcg64, p: f64, sites: &[Hit]) {
         } else {
             0
         };
-        let error = site.channel.error(rng.random::<f64>() * p, k);
-        for (&(ex, ez), (x, z)) in error.iter().zip(&site.rows) {
-            if ex {
-                group.flip(s, x);
-            }
-            if ez {
-                group.flip(s, z);
-            }
-        }
+        let rows = &site.rows;
+        site.channel
+            .for_each_error_qubit(rng.random::<f64>() * p, k, |i, ex, ez| {
+                // One pair of rows per qubit of the site (as `zip` did).
+                if let Some((x, z)) = rows.get(i) {
+                    if ex {
+                        group.flip(s, x);
+                    }
+                    if ez {
+                        group.flip(s, z);
+                    }
+                }
+            });
     }
 }
 
@@ -1435,6 +1460,7 @@ mod tests {
             // Split until single shots, each part checked against the
             // reference rows of the shots it holds.
             let mut stack = vec![(group, (0..shots).collect::<Vec<usize>>())];
+            let mut free = Vec::new();
             while let Some((mut group, ids)) = stack.pop() {
                 let live: Vec<usize> = super::super::set_bits(&group.alive).collect();
                 assert_eq!(live.len(), ids.len());
@@ -1463,6 +1489,12 @@ mod tests {
                     }
                 }
                 if ids.len() == 1 {
+                    // Finished, as in `run`: later splits copy into its
+                    // buffers, which are filled with junk first so that
+                    // anything a split fails to overwrite shows.
+                    group.rows.iter_mut().for_each(|w| *w = rng.random());
+                    group.alive.iter_mut().for_each(|w| *w = rng.random());
+                    free.push(group);
                     continue;
                 }
                 let mask: Vec<u64> = group
@@ -1483,7 +1515,7 @@ mod tests {
                         kept.push(id);
                     }
                 }
-                let other = group.split_off(&mask, rng.random::<bool>());
+                let other = group.split_off(&mask, rng.random::<bool>(), &mut free);
                 stack.push((other, gone));
                 stack.push((group, kept));
             }
