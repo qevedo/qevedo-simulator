@@ -80,6 +80,13 @@ closure fell out of hashbrown's inlined iteration; `#[inline(always)]`
 on a generic function fixed it. `compare_examples.py` reads up to 1.08 in
 an A/A on the 0.12 s case, so suspicious rows need both orders.
 
+**Release.** 0.1.29 (Release run 50613323684) is on PyPI. The feature
+commit's CI failed on macOS and Windows only because pip installed
+PyPI's 0.1.28 wheel over the local build of the same version; the
+release commit's CI passed everywhere. qevedo.com commit 44c63f4 (0.1.28
+and 0.1.29 entries) is on master but the live site still served
+2026-12-17's pages 35 minutes later, as with 2026-12-19's commit.
+
 **Next.** Cheaper channel factors (defer channels past commuting
 rotations; compose one-qubit channels); a noisy comparison with IBM's
 pauli-prop under the rules; exact noisy expectation values on the
