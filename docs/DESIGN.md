@@ -1015,8 +1015,31 @@ still receive its partner's contribution first. Below 16,384 strings the
 shards run on one thread. An optional cap keeps only the largest strings
 after every rotation.
 
+**Noise.** Pauli noise channels (every channel the circuit type has:
+`Pauli1`, `Depolarize2`, `Pauli2` and correlated products) are exact and
+add no strings. A channel `N(ρ) = Σ_E p_E E ρ E` is its own adjoint and
+`E P E = ±P`, so in the Heisenberg picture it scales each string by
+`1 - 2 Σ_{E anticommutes with P} p_E`: strings of high weight anticommute
+with more errors and fade fastest (the reason noisy circuits are easier to
+propagate; Angrisani, Mele, Rudolph, Cerezo and Holmes, arXiv:2501.13101;
+Schuster, Yin, Gao and Yao, arXiv:2407.12768). IBM's pauli-prop damps
+strings the same way for Pauli-Lindblad noise. A channel met behind the
+frame `K` acts on the sum with errors `K E K†`, so each target's
+generators `K X_i K†`, `K Z_i K†` are computed once (`Damping`), and a
+string's factor is read from a table indexed by which generators it
+anticommutes with (`4^k` entries for `k` ≤ 4 qubits; a list of error
+masks above). The channels met between two rotations are applied in the
+first pass of the next rotation, so they cost no pass of their own; a
+string that touches none of a channel's qubits skips it after `2W` word
+tests, and a batch of more than 8 channels (one per gate after a layer of
+two-qubit gates) is indexed by qubit so each string visits only the
+channels on its own qubits. The noiseless pass is a separate instance of
+the same inlined function: a shared closure stopped being inlined into
+the map's iteration and cost noiseless runs 26-29% more instructions.
+
 **Error.** The dropped part of the observable keeps its operator norm
-through the rest of the circuit, so the error is at most the sum of the
+through the rest of the circuit (the adjoint of a Pauli channel never
+increases it either), so the error is at most the sum of the
 dropped magnitudes, reported as `truncated_one_norm`. The bound is
 rigorous but loose: at the thresholds below it is far above 1 for 20
 steps. On 12-qubit chains, where the exact value is known, the error is
@@ -1040,7 +1063,15 @@ of memory at all three).
 - the 127-qubit circuit at its Clifford points (θ_h = 0, π/2, π) against
   the near-Clifford backend's exact expectation values, and the Eagle
   lattice's shape;
-- in Python, against Qiskit's `Statevector.expectation_value`.
+- noisy circuits (every gate, every channel kind with probabilities 0 and
+  1 included, correlated products on up to six qubits) against an exact
+  density matrix, batches of 36 channels between two rotations (the
+  index by qubit), channels moved past Cliffords in closed form, and the
+  error bound and string count under noise on a 7-qubit kicked Ising
+  chain;
+- in Python, against Qiskit's `Statevector.expectation_value`, and noisy
+  values (`expectation(..., noise_model=)`, `QevedoEstimator(noise_model=)`)
+  against Aer's density matrix with the same noise model.
 
 **Against IBM's pauli-prop 0.2.1** (Rust-accelerated, single-threaded;
 `benchmarks/bench_pauliprop.py`). `<Z62>` of the 127-qubit kicked Ising

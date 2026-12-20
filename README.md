@@ -753,6 +753,32 @@ converged (0.464 at 10⁻⁴, 0.570 at 10⁻⁵ with 42 million strings), and
 finer thresholds or larger θ_h run out of this machine's 15 GB. Details
 are in [docs/DESIGN.md](docs/DESIGN.md#10-pauli-propagation-pauliprop).
 
+**With noise** (0.1.29). Pauli noise channels in the circuit, or an Aer
+noise model of Pauli errors for a Qiskit circuit, are exact in the
+propagation: each channel scales every string by `1 - 2 Σ p_E` over the
+errors it anticommutes with and adds none, so strings of high weight
+fade (Angrisani et al., arXiv:2501.13101). The same circuit with
+`DEPOLARIZE1(p)` after every RX and `DEPOLARIZE2(p)` after every RZZ
+(`benchmarks/bench_pauliprop_noise.py`, Qevedo only, same VM, median of
+5 interleaved rounds; "change" is how far the value moves when the
+threshold is divided by 10):
+
+| θ_h | Threshold | p | Value | Strings | 4 threads | 1 thread | Change at threshold/10 |
+|---|---|---|---|---|---|---|---|
+| 0.4 | 10⁻⁵ | 0 | 0.834608 | 1,162,230 | 4.64 s | 20.4 s | 0.0069 |
+| 0.4 | 10⁻⁵ | 10⁻³ | 0.766460 | 673,106 | 4.50 s | 17.5 s | 0.0025 |
+| 0.4 | 10⁻⁵ | 10⁻² | 0.332538 | 20,248 | 0.77 s | 1.03 s | 0.0003 |
+| 0.6 | 10⁻⁴ | 0 | 0.463959 | 587,226 | 2.63 s | 9.30 s | 0.106 |
+| 0.6 | 10⁻⁴ | 10⁻³ | 0.449590 | 327,280 | 2.89 s | 7.18 s | 0.053 |
+| 0.6 | 10⁻⁴ | 10⁻² | 0.218194 | 7,576 | 0.57 s | 0.63 s | 0.0052 |
+
+At p = 10⁻³ the run keeps 42-44% fewer strings but takes about as long:
+applying the channels (one per gate) costs as much as the strings saved.
+At p = 10⁻² it is 6× faster on four threads and 15-20× on one, and the
+value is closer to converged at the same threshold. No other tool was
+timed with noise. Values are checked against Aer's density matrix with
+the same noise model on small circuits.
+
 ## How many qubits?
 
 A full state of *n* qubits holds 2ⁿ amplitudes: 8 bytes each in single
@@ -800,6 +826,14 @@ for q in range(99):
     ghz.cx(q, q + 1)
 e = expectation(ghz, {"Z0 Z99": 1.0, "X0": 0.5}, min_abs_coefficient=1e-5)
 print(e.value, e.truncated_one_norm)   # value and a bound on its error
+
+# Pauli noise channels are exact there: each damps the strings it
+# anticommutes with. For a Qiskit circuit, noise_model= takes an Aer model
+# of Pauli errors (also QevedoEstimator(noise_model=...)).
+noisy = Circuit(100).h(0)
+for q in range(99):
+    noisy.cx(q, q + 1).depolarize2(q, q + 1, 0.01)
+print(expectation(noisy, "Z0 Z99").value)
 ```
 
 Clifford circuits take Pauli noise channels (`x_error`, `y_error`,
@@ -986,8 +1020,10 @@ let fired = samples.detector(0, 3);            // shot 0, detector 3
 let shot_major = samples.detectors_shot_major(); // one byte per detector and shot
 ```
 
-Expectation values come from `qvd::pauliprop::expectation`, for unitary
-circuits of any gates except two- and more-qubit `Unitary` matrices:
+Expectation values come from `qvd::pauliprop::expectation`, for circuits
+of any gates except two- and more-qubit `Unitary` matrices, with Pauli
+noise channels anywhere (`c.depolarize1(q, p)`, `c.depolarize2(a, b, p)`,
+`c.noise(...)`):
 
 ```rust
 use qvd::library::{eagle_heavy_hex, kicked_ising};

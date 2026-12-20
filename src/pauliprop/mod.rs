@@ -42,10 +42,25 @@
 //!   unique (`P -> QP` is a bijection), so each string receives at most one
 //!   contribution per rotation and no locks are needed.
 //!
+//! Pauli noise channels (Stim's `X_ERROR`, `DEPOLARIZE1`/`2`,
+//! `PAULI_CHANNEL_1`/`2` and correlated errors, and Aer noise models read
+//! as these) cost no new strings. A channel `N(ρ) = Σ_E p_E E ρ E` is its
+//! own adjoint, and `E P E = ±P`, so in the Heisenberg picture it only
+//! scales each string: `P -> (1 - 2 Σ_{E anticommutes with P} p_E) P`.
+//! High-weight strings anticommute with more errors and fade fastest,
+//! which is why noisy circuits are cheaper to propagate (Angrisani et al.,
+//! arXiv:2501.13101; IBM's pauli-prop damps strings the same way for
+//! Pauli-Lindblad noise). A channel met behind the frame `K` acts on the
+//! strings as the channel with errors `K E K†`, so each target's errors
+//! are rewritten through the frame once (`Damping`), and the channels met
+//! between two rotations scale the strings in the first pass of the next
+//! rotation (`Channels`), with no pass of their own.
+//!
 //! Dropping strings is the only approximation, and its cost is bounded:
 //! the dropped part of the observable keeps its operator norm under the
-//! rest of the circuit, so the error of the result is at most the sum of
-//! the dropped coefficients' magnitudes, reported as
+//! rest of the circuit (unitaries and the adjoints of Pauli channels never
+//! increase it), so the error of the result is at most the sum of the
+//! dropped coefficients' magnitudes, reported as
 //! [`Expectation::truncated_one_norm`]. That bound is rigorous but loose;
 //! errors in practice are far smaller.
 
@@ -58,7 +73,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::circuit::{Circuit, Instruction};
+use crate::circuit::{Circuit, Instruction, Noise};
 use crate::nearclifford::{Step, decompose};
 
 pub use pauli::{Frame, Pauli, Signed};
@@ -141,9 +156,11 @@ pub struct Expectation {
     pub seconds: f64,
 }
 
-/// `<0...0| U† O U |0...0>` for the unitary circuit `U` by Pauli
-/// propagation. Fails on measurements, resets and arbitrary unitaries on
-/// two or more qubits, and above 1024 qubits.
+/// `Tr(O C(|0...0><0...0|))` for the circuit `C` by Pauli propagation:
+/// `<0...0| U† O U |0...0>` for a unitary circuit `U`, with Pauli noise
+/// channels where the circuit has them. Fails on measurements, resets,
+/// feedback and arbitrary unitaries on two or more qubits, and above 1024
+/// qubits.
 pub fn expectation(
     circuit: &Circuit,
     observable: &Observable,
@@ -164,24 +181,251 @@ pub fn expectation(
     }
 }
 
-/// The circuit's steps in time order: Cliffords and Pauli rotations.
-fn steps(circuit: &Circuit) -> Result<Vec<Step>, String> {
+/// A step of the circuit as the propagation sees it.
+enum Op<'a> {
+    Gate(Step),
+    /// A Pauli channel on consecutive groups of `qubits`, one group per
+    /// target.
+    Noise(&'a Noise, &'a [usize]),
+}
+
+/// The circuit's steps in time order: Cliffords, Pauli rotations and Pauli
+/// noise channels.
+fn steps(circuit: &Circuit) -> Result<Vec<Op<'_>>, String> {
     let mut steps = Vec::new();
     for instruction in &circuit.instructions {
         match instruction {
             Instruction::Gate { gate, qubits } => steps.extend(
                 decompose(gate, qubits)
-                    .ok_or_else(|| format!("{gate:?} is not supported by Pauli propagation"))?,
+                    .ok_or_else(|| format!("{gate:?} is not supported by Pauli propagation"))?
+                    .into_iter()
+                    .map(Op::Gate),
             ),
+            Instruction::Noise { channel, qubits } => steps.push(Op::Noise(channel, qubits)),
             Instruction::Barrier { .. } => {}
             other => {
                 return Err(format!(
-                    "expectation values need a unitary circuit, found {other:?}"
+                    "expectation values need a circuit of gates and Pauli noise, found {other:?}"
                 ));
             }
         }
     }
     Ok(steps)
+}
+
+/// The errors of a channel on one target, each as `(mask, p)`: bits `2i`
+/// and `2i + 1` of the mask are the X and Z parts of the error on qubit `i`
+/// of the target (Y has both), the layout of `Damping`'s bits.
+fn channel_errors(channel: &Noise) -> Result<Vec<(u64, f64)>, String> {
+    // I, X, Y, Z coded 0..3, as in Stim's PAULI_CHANNEL_2 order.
+    let letter = |code: usize| ((code == 1 || code == 2) as u64) | ((code >= 2) as u64) << 1;
+    let errors = match channel {
+        &Noise::Pauli1 { px, py, pz } => vec![(0b01, px), (0b11, py), (0b10, pz)],
+        // The 15 masks are the four bits (x_a, z_a, x_b, z_b) of the sampler's k.
+        &Noise::Depolarize2(p) => (1..16).map(|k| (k, p / 15.0)).collect(),
+        Noise::Pauli2(p) => (0..15)
+            .map(|i| (letter((i + 1) / 4) | letter((i + 1) % 4) << 2, p[i]))
+            .collect(),
+        Noise::Correlated(products) => {
+            if channel.arity() > 32 {
+                return Err(format!(
+                    "Pauli propagation takes correlated errors on up to 32 qubits, not {}",
+                    channel.arity()
+                ));
+            }
+            products
+                .iter()
+                .map(|(p, s)| {
+                    let mask = s.bytes().enumerate().fold(0u64, |m, (i, c)| {
+                        let code = match c {
+                            b'X' => 1,
+                            b'Y' => 2,
+                            b'Z' => 3,
+                            _ => 0,
+                        };
+                        m | letter(code) << (2 * i)
+                    });
+                    (mask, *p)
+                })
+                .collect()
+        }
+    };
+    Ok(errors.into_iter().filter(|&(_, p)| p != 0.0).collect())
+}
+
+/// A Pauli channel on one target, moved past the Clifford frame `K`: the
+/// error `E` acts on the strings as `K E K†`. A string's factor depends
+/// only on which of the images `K X_i K†`, `K Z_i K†` of the target's
+/// qubits it anticommutes with (`E` is a product of them, up to phase), so
+/// those `2k` bits index a table of factors (or, above four qubits, a list
+/// of error masks).
+struct Damping<const W: usize> {
+    /// The qubits any generator acts on: a string acting on none of them
+    /// commutes with every error, the common case, found in `2W` words.
+    support: [u64; W],
+    /// `K X_i K†` and `K Z_i K†` for each qubit `i` of the target, in turn.
+    generators: Vec<Pauli<W>>,
+    /// The factor for each pattern of anticommutation bits (up to 4 qubits).
+    table: Vec<f64>,
+    /// `(mask, p)` per error, for targets above 4 qubits.
+    errors: Vec<(u64, f64)>,
+}
+
+impl<const W: usize> Damping<W> {
+    fn new(frame: &Frame<W>, qubits: &[usize], errors: Vec<(u64, f64)>) -> Damping<W> {
+        let generators = qubits
+            .iter()
+            .flat_map(|&q| [(true, false), (false, true)].map(|(x, z)| (q, x, z)))
+            .map(|(q, x, z)| frame.conjugate(&Pauli::single(q, x, z)).pauli)
+            .collect::<Vec<Pauli<W>>>();
+        let mut support = [0u64; W];
+        for g in &generators {
+            for w in 0..W {
+                support[w] |= g.x[w] | g.z[w];
+            }
+        }
+        let factor = |bits: u64, errors: &[(u64, f64)]| {
+            1.0 - 2.0
+                * errors
+                    .iter()
+                    .filter(|&&(m, _)| (bits & m).count_ones() & 1 == 1)
+                    .map(|&(_, p)| p)
+                    .sum::<f64>()
+        };
+        if qubits.len() <= 4 {
+            let table = (0..1u64 << (2 * qubits.len()))
+                .map(|bits| factor(bits, &errors))
+                .collect();
+            Damping {
+                support,
+                generators,
+                table,
+                errors: Vec::new(),
+            }
+        } else {
+            Damping {
+                support,
+                generators,
+                table: Vec::new(),
+                errors,
+            }
+        }
+    }
+
+    fn factor(&self, p: &Pauli<W>) -> f64 {
+        if (0..W).all(|w| (p.x[w] | p.z[w]) & self.support[w] == 0) {
+            return 1.0;
+        }
+        let mut bits = 0u64;
+        for (i, g) in self.generators.iter().enumerate() {
+            bits |= (p.anticommutes(g) as u64) << i;
+        }
+        if bits == 0 {
+            1.0
+        } else if !self.table.is_empty() {
+            self.table[bits as usize]
+        } else {
+            1.0 - 2.0
+                * self
+                    .errors
+                    .iter()
+                    .filter(|&&(m, _)| (bits & m).count_ones() & 1 == 1)
+                    .map(|&(_, p)| p)
+                    .sum::<f64>()
+        }
+    }
+}
+
+/// The channels met since the last rotation, to be applied together.
+///
+/// A string's factor is the product of the factors of the channels whose
+/// qubits it touches. After a layer of two-qubit gates there is one
+/// channel per gate (144 on the Eagle lattice), and checking every string
+/// against each was most of a noisy run's time, so a large batch is
+/// indexed by qubit: a string visits only the channels on its own qubits.
+struct Channels<const W: usize> {
+    dampings: Vec<Damping<W>>,
+    /// For each qubit, the channels whose support holds it (built for
+    /// batches above `INDEXED_CHANNELS`).
+    by_qubit: Vec<Vec<u32>>,
+}
+
+/// Batches up to this many channels are scanned in full.
+const INDEXED_CHANNELS: usize = 8;
+
+impl<const W: usize> Channels<W> {
+    fn new() -> Channels<W> {
+        Channels {
+            dampings: Vec::new(),
+            by_qubit: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.dampings.is_empty()
+    }
+
+    fn push(&mut self, d: Damping<W>) {
+        self.dampings.push(d);
+    }
+
+    fn clear(&mut self) {
+        self.dampings.clear();
+        self.by_qubit.clear();
+    }
+
+    /// Build the index, if the batch is large; call before `factor`.
+    fn index(&mut self) {
+        self.by_qubit.clear();
+        if self.dampings.len() <= INDEXED_CHANNELS {
+            return;
+        }
+        self.by_qubit = vec![Vec::new(); 64 * W];
+        for (i, d) in self.dampings.iter().enumerate() {
+            for (w, &word) in d.support.iter().enumerate() {
+                let mut word = word;
+                while word != 0 {
+                    self.by_qubit[64 * w + word.trailing_zeros() as usize].push(i as u32);
+                    word &= word - 1;
+                }
+            }
+        }
+    }
+
+    /// The product of the channels' factors for `p`. `seen` is per-thread
+    /// scratch of one stamp per channel, `stamp` a value new for each call
+    /// (a channel on several of the string's qubits counts once).
+    fn factor(&self, p: &Pauli<W>, seen: &mut [u32], stamp: u32) -> f64 {
+        let mut f = 1.0;
+        if self.by_qubit.is_empty() {
+            for d in &self.dampings {
+                f *= d.factor(p);
+            }
+            return f;
+        }
+        for w in 0..W {
+            let mut word = p.x[w] | p.z[w];
+            while word != 0 {
+                for &i in &self.by_qubit[64 * w + word.trailing_zeros() as usize] {
+                    if seen[i as usize] != stamp {
+                        seen[i as usize] = stamp;
+                        f *= self.dampings[i as usize].factor(p);
+                    }
+                }
+                word &= word - 1;
+            }
+        }
+        f
+    }
+
+    /// Per-thread scratch for `factor`.
+    fn scratch(&self) -> Vec<u32> {
+        if self.by_qubit.is_empty() {
+            Vec::new()
+        } else {
+            vec![0; self.dampings.len()]
+        }
+    }
 }
 
 fn run<const W: usize>(
@@ -205,17 +449,35 @@ fn run<const W: usize>(
         ..Expectation::default()
     };
     let atol = options.min_abs_coefficient.max(0.0);
+    // Channels met since the last rotation, applied to the strings in the
+    // first pass of the next rotation (or in a pass of their own at the
+    // end): Cliffords between them leave the strings alone, and each
+    // channel's errors were moved past the frame as it was when the
+    // channel was met. In a circuit with noise after every gate, a pass of
+    // their own before each rotation made noisy runs slower than noiseless
+    // ones despite holding fewer strings.
+    let mut dampings = Channels::<W>::new();
     for step in steps.iter().rev() {
         match step {
-            Step::Clifford(g) => frame.apply_before(*g),
-            Step::Rotation(factors, theta) => {
+            Op::Noise(channel, qubits) => {
+                let errors = channel_errors(channel)?;
+                if !errors.is_empty() {
+                    for target in qubits.chunks(channel.arity()) {
+                        dampings.push(Damping::new(&frame, target, errors.clone()));
+                    }
+                }
+            }
+            Op::Gate(Step::Clifford(g)) => frame.apply_before(*g),
+            Op::Gate(Step::Rotation(factors, theta)) => {
                 let rotated = frame.conjugate(&Pauli::from_factors(factors)?);
                 let angle = if rotated.negative { -theta } else { *theta };
                 let turns = (angle / FRAC_PI_2).round();
                 if (angle - turns * FRAC_PI_2).abs() < 1e-12 {
                     frame.rotate_after(&rotated.pauli, turns.rem_euclid(4.0) as u32);
                 } else {
-                    result.truncated_one_norm += sum.rotate(&rotated.pauli, angle, atol);
+                    dampings.index();
+                    result.truncated_one_norm += sum.rotate(&rotated.pauli, angle, atol, &dampings);
+                    dampings.clear();
                     if let Some(max) = options.max_terms {
                         result.truncated_one_norm += sum.keep_largest(max);
                     }
@@ -224,6 +486,10 @@ fn run<const W: usize>(
                 }
             }
         }
+    }
+    if !dampings.is_empty() {
+        dampings.index();
+        result.truncated_one_norm += sum.damp(&dampings, atol);
     }
     result.final_terms = sum.len();
     result.value = sum.expectation(&frame);
@@ -307,6 +573,45 @@ fn each_shard<T: Send, M: Send>(
     }
 }
 
+/// Pass 1 of a rotation on one shard: `first` on each string (the Pauli
+/// channels before the rotation), then drop it if below `atol`, else, if it
+/// anticommutes with `q`, scale it by `cos` and emit its partner `iQP` with
+/// `sin` to the partner's shard. Returns the emitted strings by shard and
+/// the magnitude dropped.
+#[inline(always)]
+#[allow(clippy::type_complexity)]
+fn split_pass<const W: usize>(
+    map: &mut Map<W>,
+    q: &Pauli<W>,
+    sin: f64,
+    cos: f64,
+    atol: f64,
+    mut first: impl FnMut(&Pauli<W>, &mut f64),
+) -> (Vec<Vec<(Pauli<W>, f64)>>, f64) {
+    let mut out: Vec<Vec<(Pauli<W>, f64)>> = vec![Vec::new(); SHARDS];
+    let mut dropped = 0.0;
+    map.retain(|p, c| {
+        first(p, c);
+        if c.abs() < atol || *c == 0.0 {
+            dropped += c.abs();
+            return false;
+        }
+        if p.anticommutes(q) {
+            // iQP = i^{k+1} R, and k + 1 is even.
+            let (k, partner) = q.mul(p);
+            let value = if k == 3 { sin * *c } else { -sin * *c };
+            if value.abs() < atol {
+                dropped += value.abs();
+            } else {
+                out[shard(&partner)].push((partner, value));
+            }
+            *c *= cos;
+        }
+        true
+    });
+    (out, dropped)
+}
+
 impl<const W: usize> Sum<W> {
     fn new() -> Sum<W> {
         Sum {
@@ -322,38 +627,32 @@ impl<const W: usize> Sum<W> {
         *self.shards[shard(&p)].entry(p).or_insert(0.0) += c;
     }
 
-    /// `O -> R† O R` for `R = exp(-iφ/2 Q)`, dropping coefficients below
-    /// `atol`; returns the magnitude dropped.
+    /// `O -> R† D(O) R` for `R = exp(-iφ/2 Q)` and the Pauli channels
+    /// `dampings` (`D`, applied first: they come after `R` in the circuit),
+    /// dropping coefficients below `atol`; returns the magnitude dropped.
     ///
     /// Strings below `atol` are dropped one rotation late, when they are
     /// next visited, so that a string scaled by `cos φ` can still receive
     /// its partner's contribution first.
-    fn rotate(&mut self, q: &Pauli<W>, phi: f64, atol: f64) -> f64 {
+    fn rotate(&mut self, q: &Pauli<W>, phi: f64, atol: f64, dampings: &Channels<W>) -> f64 {
         let (sin, cos) = phi.sin_cos();
         let parallel = self.len() >= PARALLEL_TERMS;
-        // Pass 1: scale anticommuting strings and emit their partners.
+        // Pass 1: scale anticommuting strings and emit their partners. A
+        // string is first scaled by the channels before the rotation, in
+        // the same pass. The noiseless pass is its own instance of
+        // `split_pass` with a no-op first step: one loop shared through a
+        // closure was no longer inlined into the map's iteration, and
+        // noiseless runs took 26-29% more instructions.
         let emitted = each_shard(&mut self.shards, parallel, |_, map| {
-            let mut out: Vec<Vec<(Pauli<W>, f64)>> = vec![Vec::new(); SHARDS];
-            let mut dropped = 0.0;
-            map.retain(|p, c| {
-                if c.abs() < atol || *c == 0.0 {
-                    dropped += c.abs();
-                    return false;
-                }
-                if p.anticommutes(q) {
-                    // iQP = i^{k+1} R, and k + 1 is even.
-                    let (k, partner) = q.mul(p);
-                    let value = if k == 3 { sin * *c } else { -sin * *c };
-                    if value.abs() < atol {
-                        dropped += value.abs();
-                    } else {
-                        out[shard(&partner)].push((partner, value));
-                    }
-                    *c *= cos;
-                }
-                true
-            });
-            (out, dropped)
+            if dampings.is_empty() {
+                split_pass(map, q, sin, cos, atol, |_, _| {})
+            } else {
+                let (mut seen, mut stamp) = (dampings.scratch(), 0u32);
+                split_pass(map, q, sin, cos, atol, |p, c| {
+                    stamp += 1;
+                    *c *= dampings.factor(p, &mut seen, stamp);
+                })
+            }
         });
         let mut dropped = 0.0;
         let mut inboxes: Vec<Vec<Vec<(Pauli<W>, f64)>>> = (0..SHARDS).map(|_| Vec::new()).collect();
@@ -382,6 +681,29 @@ impl<const W: usize> Sum<W> {
             dropped
         });
         dropped + dropped_on_merge.iter().sum::<f64>()
+    }
+
+    /// Scale every string by the factors of `dampings` (Pauli channels in
+    /// the Heisenberg picture), dropping those that fall below `atol`;
+    /// returns the magnitude dropped.
+    fn damp(&mut self, dampings: &Channels<W>, atol: f64) -> f64 {
+        let parallel = self.len() >= PARALLEL_TERMS;
+        each_shard(&mut self.shards, parallel, |_, map| {
+            let mut dropped = 0.0;
+            let (mut seen, mut stamp) = (dampings.scratch(), 0u32);
+            map.retain(|p, c| {
+                stamp += 1;
+                *c *= dampings.factor(p, &mut seen, stamp);
+                if c.abs() < atol || *c == 0.0 {
+                    dropped += c.abs();
+                    return false;
+                }
+                true
+            });
+            dropped
+        })
+        .iter()
+        .sum()
     }
 
     /// Keep the `max` strings with the largest coefficients; returns the

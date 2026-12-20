@@ -7,6 +7,84 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-20 — Pauli noise in Pauli propagation (0.1.29)
+
+**What.** `src/pauliprop/mod.rs`: `expectation` takes circuits with Pauli
+noise channels (`Pauli1`, `Depolarize2`, `Pauli2`, correlated products).
+A channel `Σ_E p_E E ρ E` is its own adjoint and `E P E = ±P`, so in the
+Heisenberg picture it scales each string by `1 - 2 Σ p_E` over the errors
+it anticommutes with and adds no strings. A channel met behind the
+Clifford frame `K` acts with errors `K E K†`: `Damping` stores each
+target's generators `K X_i K†`, `K Z_i K†` and a table of factors indexed
+by which of them a string anticommutes with (`4^k` entries up to four
+qubits, a list of error masks above; correlated products up to 32
+qubits), plus their joint support for a quick exit. `Channels` collects
+the channels met between two rotations; they are applied in the next
+rotation's first pass (`split_pass`, `#[inline(always)]`, generic over a
+first step, a no-op for noiseless runs) or in a pass of their own at the
+end, and a batch of more than 8 (one per gate after a layer of two-qubit
+gates) is indexed by qubit. Python: `expectation(..., noise_model=)` for
+Qiskit circuits and `QevedoEstimator(noise_model=)` (Aer models of Pauli
+errors, placed as `QevedoSimulator` places them; the estimator then
+always uses Pauli propagation). `examples/pauliprop.rs --noise p`,
+`benchmarks/bench_pauliprop_noise.py`.
+
+**Why.** Next item 16's second half ("weight truncation and noise",
+arXiv:2501.13101), chosen over item 1 (Clifft's few-T lead: seven runs
+in a row on the noisy near-Clifford path, the last gains 2-17% in
+instructions). Expectation values of noisy 127-qubit circuits were a
+missing capability: the state vector cannot hold them, the samplers give
+them only with shot noise, and IBM's pauli-prop already propagates
+noise. Noise also makes propagation easier, which is the point of
+Angrisani et al.: high-weight strings fade. It is exact, so it can be
+checked against a density matrix today.
+
+**Measured** (4-vCPU Xeon VM). `results/pauliprop_noise.csv` (127-qubit
+kicked Ising, 20 steps, `<Z62>`, `DEPOLARIZE1(p)` after every RX and
+`DEPOLARIZE2(p)` after every RZZ, median of 5 interleaved rounds after a
+warm-up): θ_h = 0.4 at 10⁻⁵: p = 0 1,162,230 strings, 4.64 s on four
+threads, 20.4 s on one; p = 10⁻³ 673,106, 4.50 s / 17.5 s; p = 10⁻²
+20,248, 0.77 s / 1.03 s. θ_h = 0.6 at 10⁻⁴: 587,226 / 327,280 / 7,576
+strings, 2.63 / 2.89 / 0.57 s on four threads, 9.30 / 7.18 / 0.63 s on
+one. The value's change when the threshold is divided by 10: 0.0069 /
+0.0025 / 0.0003 (θ_h = 0.4) and 0.106 / 0.053 / 0.0052 (θ_h = 0.6). No
+other tool timed. Noiseless runs: callgrind instructions (x86-64-v3, one
+thread) 1.450G → 1.444G (20 steps θ_h = 0.2) and 7.81G → 7.71G (5 steps
+θ_h = 1.2); `compare_examples.py` 15 rounds 0.954 / 0.998, swapped 1.000
+/ 0.978 (`results/examples_before_after_pauliprop*.csv`). Other examples
+(9 rounds, `results/examples_before_after.csv`; `bench`, `bandwidth`,
+`kernels`, `l2` byte-identical `.text`): 0.944-1.051; the four at 1.03 or
+above over 30 rounds (`..._recheck.csv`): `nearclifford` 10k shots 1.000,
+stabilizer d = 51 noisy 1.015, `mps` random 1.046, which read 1.019 with
+the builds swapped and 0.973 in an A/A over 20 rounds, and whose
+functions have the same instructions in both builds (only rodata offsets
+differ). Tests: 6 new Rust tests (density matrix over every gate and
+channel kind, closed forms through the frame, six-qubit correlated
+products, batches of 36 channels between rotations, the error bound
+under noise), 2 new Python tests (Aer's density
+matrix with random Pauli noise models, an 80-qubit closed form); Rust
+suite, clippy (Rust 1.100.1) and the 331 Python tests (2 new) pass. Mutations caught:
+no frame conjugation (4 tests fail), X and Z swapped in `Pauli1` (2),
+`Pauli2`'s letter order swapped (1), pending channels never cleared (3),
+a channel counted once per qubit in the indexed batch (1, by the test
+added for it).
+
+**Learned.** A first version applied the channels in a pass of their own
+before each rotation: 5.30 s against 3.75 s noiseless at p = 10⁻³. Fusing
+them into the rotation's pass barely helped (5.22 s); the factors are the
+cost (46% of a noisy run's instructions on 8 steps), so at p = 10⁻³ fewer
+strings only pay for the noise. Two attempts to share the pass-1 loop
+between noisy and noiseless runs (an emptiness test per string, then a
+shared closure) made noiseless runs 26-29% more instructions because the
+closure fell out of hashbrown's inlined iteration; `#[inline(always)]`
+on a generic function fixed it. `compare_examples.py` reads up to 1.08 in
+an A/A on the 0.12 s case, so suspicious rows need both orders.
+
+**Next.** Cheaper channel factors (defer channels past commuting
+rotations; compose one-qubit channels); a noisy comparison with IBM's
+pauli-prop under the rules; exact noisy expectation values on the
+PennyLane device without shots.
+
 ## 2026-12-18 — Splits into finished groups' buffers, errors without a vector (0.1.28)
 
 **What.** `src/nearclifford/noisy.rs`: `run` keeps the groups it has

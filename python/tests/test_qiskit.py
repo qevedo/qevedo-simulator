@@ -662,6 +662,55 @@ def test_noise_model_against_aer():
         assert total_variation(ours, {k: v / total for k, v in theirs.items()}) < 0.025, case
 
 
+def test_noisy_expectation_values_against_aer_density_matrix():
+    # Pauli propagation with an Aer noise model is exact: the same values
+    # as Aer's density matrix with the same model, for non-Clifford
+    # circuits, through `expectation` and through the estimator.
+    aer = pytest.importorskip("qiskit_aer")
+    rng = np.random.default_rng(37)
+    names = ["h", "s", "sx", "t", "rx", "ry", "rz", "cx", "cz", "rzz", "swap"]
+    for case in range(8):
+        n = 2 + case % 3
+        qc = random_circuit(n, 14, rng, names)
+        model = random_noise_model(n, rng, ["h", "t", "rx", "rz"], ["cx", "rzz"], symmetric_readout=True)
+        labels = ["".join(rng.choice(list("IXYZ"), n)) for _ in range(3)]
+        observable = SparsePauliOp(labels, rng.uniform(-1, 1, 3))
+        saved = qc.copy()
+        saved.save_expectation_value(observable, range(n))
+        simulator = aer.AerSimulator(method="density_matrix", noise_model=model)
+        want = float(np.real(simulator.run(saved).result().data()["expectation_value"]))
+        got = expectation(qc, observable, min_abs_coefficient=0, noise_model=model)
+        assert got.value == pytest.approx(want, abs=1e-9), case
+        assert got.truncated_one_norm == 0
+        result = QevedoEstimator(noise_model=model, min_abs_coefficient=0).run([(qc, observable)]).result()[0]
+        assert result.metadata["method"] == "pauli_propagation"
+        assert float(result.data.evs) == pytest.approx(want, abs=1e-9), case
+    with pytest.raises(ValueError):
+        QevedoEstimator(noise_model=model, method="statevector")
+
+
+def test_noisy_expectation_on_a_large_circuit():
+    # Depolarizing noise after each CX of an 80-qubit GHZ ladder. Pulled
+    # back to the error after CX(q, q+1), Z0 Z79 is Z0 Z_{q+1} ... Z79,
+    # which is ZZ (q = 0) or IZ on the pair. Aer's depolarizing_error(p, 2)
+    # is each of the 16 two-qubit Paulis with probability p/16, 8 of which
+    # anticommute with either, so each of the 79 errors scales the value
+    # by 1 - 2 (8/16) p.
+    noise = pytest.importorskip("qiskit_aer.noise")
+    n, p = 80, 0.01
+    model = noise.NoiseModel()
+    model.add_all_qubit_quantum_error(noise.depolarizing_error(p, 2), "cx")
+    qc = QuantumCircuit(n)
+    qc.h(0)
+    for q in range(n - 1):
+        qc.cx(q, q + 1)
+    label = "Z" + "I" * (n - 2) + "Z"
+    clean = QevedoEstimator().run([(qc, label)]).result()[0].data.evs
+    noisy = QevedoEstimator(noise_model=model).run([(qc, label)]).result()[0].data.evs
+    assert float(clean) == pytest.approx(1.0)
+    assert float(noisy) == pytest.approx((1 - p) ** (n - 1), abs=1e-12)
+
+
 def test_noise_model_instructions():
     noise = pytest.importorskip("qiskit_aer.noise")
     model = noise.NoiseModel()

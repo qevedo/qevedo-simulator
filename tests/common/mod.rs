@@ -91,7 +91,7 @@ pub fn project(state: &mut [C64], qubit: usize, outcome: bool) -> f64 {
 
 /// The Pauli errors a noise channel applies to one target, with their
 /// probabilities (the identity first).
-fn noise_branches(channel: Noise, target: &[usize]) -> Vec<(f64, Vec<(Gate, usize)>)> {
+pub fn noise_branches(channel: Noise, target: &[usize]) -> Vec<(f64, Vec<(Gate, usize)>)> {
     let paulis = [None, Some(Gate::X), Some(Gate::Z), Some(Gate::Y)];
     match channel {
         Noise::Pauli1 { px, py, pz } => vec![

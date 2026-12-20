@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.26 vs 0.1.27 and `_recheck`; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.28 vs 0.1.29: the file itself, `_recheck`, `_pauliprop` and `_pauliprop_swapped`, with `examples_mps_aa`, `examples_mps_swapped` and `examples_pauliprop_aa`; earlier 0.1.26 vs 0.1.27; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -26,6 +26,7 @@ benchmarks/
 │   ├── nearclifford.csv        Clifford+T circuits: Qevedo vs Qiskit Aer
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
 │   ├── pauliprop.csv           expectation values: Qevedo vs IBM's pauli-prop
+│   ├── pauliprop_noise.csv     expectation values with depolarizing noise: Qevedo only, p = 0, 1e-3, 1e-2
 │   └── stabilizer_steps.csv    how each optimisation changed the d=101 time
 ├── charts/                     SVGs drawn from results/ by plot.py
 ├── compare.py                  times Qiskit Aer and qsim on a QASM file
@@ -48,6 +49,7 @@ benchmarks/
 ├── compare_noisy_builds.py     the same circuits, two builds interleaved -> noisy_nearclifford_before_after.csv
 ├── compare_pauliprop.py        times IBM's pauli-prop on an expectation value
 ├── bench_pauliprop.py          runs Qevedo and pauli-prop on every case -> pauliprop.csv
+├── bench_pauliprop_noise.py    the kicked Ising circuit with and without depolarizing noise -> pauliprop_noise.csv
 └── plot.py                     results/*.csv -> charts/*.svg
 ```
 

@@ -318,9 +318,11 @@ def expectation(
     min_abs_coefficient: float = 1e-5,
     max_terms: int | None = None,
     threads: int | str | None = None,
+    noise_model=None,
 ) -> ExpectationResult:
     """``<0...0| U† O U |0...0>`` for a unitary circuit ``U`` by Pauli
-    propagation, for any number of qubits up to 1024.
+    propagation, for any number of qubits up to 1024, or ``Tr(O C(ρ0))`` for
+    a circuit ``C`` with Pauli noise channels.
 
     The observable ``O`` is a Pauli string, a ``{string: coefficient}``
     dict, a list of ``(string, coefficient)`` pairs, or a Qiskit
@@ -334,11 +336,22 @@ def expectation(
     exponential in the number of rotations), and at most ``max_terms`` of
     the largest are kept. The result's ``truncated_one_norm``, the sum of
     the dropped magnitudes, bounds the error of ``value``.
+
+    Pauli noise channels (``x_error``, ``depolarize1``, ``depolarize2``,
+    ``pauli_channel_1``/``2``, correlated errors, or Stim's noise
+    instructions) are exact and add no strings: each scales every string by
+    ``1 - 2 Σ p_E`` over the errors ``E`` it anticommutes with, so strings
+    of high weight fade and noisy circuits keep fewer of them. For a Qiskit
+    circuit, ``noise_model`` (a Qiskit Aer ``NoiseModel`` of Pauli errors)
+    places its gate errors as ``QevedoSimulator`` does; measurements and
+    resets are not taken.
     """
     if _is_qiskit(circuit):
-        from qevedo.simulator.qiskit import _convert
+        from qevedo.simulator.qiskit import _convert_noisy
 
-        circuit = _convert(circuit, propagation=True)[0]
+        circuit = _convert_noisy(circuit, noise_model, propagation=True)[0]
+    elif noise_model is not None:
+        raise ValueError("noise_model applies to Qiskit circuits; add noise channels to a Circuit directly")
     return _expectation(
         _circuit(circuit),
         _terms(observable),

@@ -2,15 +2,18 @@
 //! propagation.
 //!
 //!     cargo run --release --example pauliprop -- <steps> <θ_h> <observable> [min |coefficient|] [max terms]
-//!         [--qasm FILE]
+//!         [--qasm FILE] [--noise p]
 //!
 //! The observable is a sparse Pauli string such as `Z62` or `"X37 Y75 Z38"`.
+//! `--noise p` adds `DEPOLARIZE1(p)` after every RX and `DEPOLARIZE2(p)`
+//! after every RZZ (the QASM file stays noiseless).
 //! `QVD_THREADS=<n>` sets the thread count.
 
 use std::time::Instant;
 
 use qvd::library::{eagle_heavy_hex, kicked_ising};
 use qvd::pauliprop::{PropagationOptions, expectation, parse_pauli};
+use qvd::{Circuit, Instruction};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +34,23 @@ fn main() {
     if let Some(path) = flag("--qasm") {
         std::fs::write(&path, circuit.to_qasm().unwrap()).unwrap();
     }
+    let noise: f64 = flag("--noise").map_or(0.0, |s| s.parse().unwrap());
+    let circuit = if noise > 0.0 {
+        let mut noisy = Circuit::new(circuit.num_qubits);
+        for instruction in &circuit.instructions {
+            noisy.instructions.push(instruction.clone());
+            if let Instruction::Gate { qubits, .. } = instruction {
+                match qubits[..] {
+                    [a, b] => noisy.depolarize2(a, b, noise),
+                    [q] => noisy.depolarize1(q, noise),
+                    _ => unreachable!(),
+                };
+            }
+        }
+        noisy
+    } else {
+        circuit
+    };
     let threads = std::env::var("QVD_THREADS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -51,7 +71,7 @@ fn main() {
         .unwrap();
     let total = start.elapsed().as_secs_f64();
     println!(
-        "Qevedo: <{observable}> after {steps} steps at θ_h = {theta_h}: {:.6} (dropped one-norm {:.3e}), \
+        "Qevedo: <{observable}> after {steps} steps at θ_h = {theta_h}, noise {noise}: {:.6} (dropped one-norm {:.3e}), \
          {} rotations, peak {} terms, final {}, {total:.3} s on {threads} threads",
         result.value,
         result.truncated_one_norm,

@@ -1,5 +1,6 @@
-//! Pauli propagation against the dense reference simulator, and against the
-//! near-Clifford backend's exact expectation values at 127 qubits.
+//! Pauli propagation against the dense reference simulator (a density
+//! matrix for noisy circuits), and against the near-Clifford backend's
+//! exact expectation values at 127 qubits.
 
 mod common;
 
@@ -8,7 +9,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use qvd::library::{eagle_heavy_hex, kicked_ising, random_clifford, random_gate_circuit};
 use qvd::nearclifford::NearClifford;
 use qvd::pauliprop::{Observable, PropagationOptions, expectation, parse_pauli};
-use qvd::{C64, Circuit, Gate, Instruction, reference};
+use qvd::{C64, Circuit, Gate, Instruction, Matrix, Noise, reference};
 use rand::{Rng, RngExt};
 
 /// A random Pauli string as `(qubit, 'X' | 'Y' | 'Z')` factors.
@@ -325,6 +326,9 @@ fn rejects_what_it_cannot_propagate() {
     c.h(0).measure(0, 0);
     assert!(expectation(&c, &vec![(1.0, vec![(0, 'Z')])], &exact()).is_err());
     let mut c = Circuit::new(2);
+    c.h(0).reset(1).x_error(0, 0.1);
+    assert!(expectation(&c, &vec![(1.0, vec![(0, 'Z')])], &exact()).is_err());
+    let mut c = Circuit::new(2);
     c.unitary(qvd::Matrix::identity(2), &[0, 1]);
     assert!(expectation(&c, &vec![(1.0, vec![(0, 'Z')])], &exact()).is_err());
     let c = Circuit::new(2);
@@ -349,5 +353,260 @@ fn quarter_turn_rotations_join_the_frame() {
         let got = expectation(&c, &observable, &exact()).unwrap();
         assert_eq!(got.rotations, 0);
         assert!((got.value - dense_expectation(&dense, &observable)).abs() < 1e-12);
+    }
+}
+
+/// `Tr(O ρ)` for the circuit's output `ρ` on `|0...0>`, from a dense density
+/// matrix stored as a state of `2n` qubits: `v[i + 2^n j] = ρ_ij`, so a
+/// gate `U` acts as `U` on the low `n` qubits and `conj(U)` on the high
+/// ones, and a Pauli channel as the mixture of its errors applied that way
+/// (the errors from `common::noise_branches`, the same reference the
+/// samplers' exact-distribution tests use).
+fn density_expectation(circuit: &Circuit, observable: &Observable) -> f64 {
+    let n = circuit.num_qubits;
+    let conj = |m: &Matrix| Matrix::new(m.entries().iter().map(|a| a.conj()).collect());
+    let both = |v: &mut Vec<C64>, m: &Matrix, qubits: &[usize]| {
+        reference::apply(v, m, qubits);
+        let high: Vec<usize> = qubits.iter().map(|q| q + n).collect();
+        reference::apply(v, &conj(m), &high);
+    };
+    let mut rho = vec![C64::new(0.0, 0.0); 1 << (2 * n)];
+    rho[0] = C64::new(1.0, 0.0);
+    for instruction in &circuit.instructions {
+        match instruction {
+            Instruction::Gate { gate, qubits } => both(&mut rho, &gate.matrix(), qubits),
+            Instruction::Noise { channel, qubits } => {
+                for target in qubits.chunks(channel.arity()) {
+                    let mut mixed = vec![C64::new(0.0, 0.0); rho.len()];
+                    for (p, errors) in common::noise_branches(channel.clone(), target) {
+                        let mut branch = rho.clone();
+                        for (gate, q) in errors {
+                            both(&mut branch, &gate.matrix(), &[q]);
+                        }
+                        for (m, b) in mixed.iter_mut().zip(&branch) {
+                            *m += b * p;
+                        }
+                    }
+                    rho = mixed;
+                }
+            }
+            Instruction::Barrier { .. } => {}
+            other => panic!("not in these tests: {other:?}"),
+        }
+    }
+    let mut total = 0.0;
+    for (coefficient, pauli) in observable {
+        let mut out = rho.clone();
+        for &(q, p) in pauli {
+            let gate = match p {
+                'X' => Gate::X,
+                'Y' => Gate::Y,
+                _ => Gate::Z,
+            };
+            reference::apply(&mut out, &gate.matrix(), &[q]);
+        }
+        total += coefficient * (0..1usize << n).map(|i| out[i + (i << n)].re).sum::<f64>();
+    }
+    total
+}
+
+/// `circuit` with a random noise channel after about one instruction in
+/// `every`.
+fn with_noise(rng: &mut impl Rng, circuit: &Circuit, every: usize) -> Circuit {
+    let mut noisy = Circuit::new(circuit.num_qubits);
+    for instruction in &circuit.instructions {
+        noisy.instructions.push(instruction.clone());
+        if rng.random_range(0..every) == 0 {
+            let (channel, qubits) = common::random_noise(rng, circuit.num_qubits);
+            noisy.noise(channel, &qubits);
+        }
+    }
+    noisy
+}
+
+#[test]
+fn density_matrix_reference_matches_the_state_vector_without_noise() {
+    let mut rng = common::rng(31);
+    let circuit = every_gate_circuit(&mut rng, 4, 30);
+    let observable = random_observable(&mut rng, 4, 3);
+    let dense = reference::statevector(&circuit);
+    assert!(
+        (density_expectation(&circuit, &observable) - dense_expectation(&dense, &observable)).abs()
+            < 1e-12
+    );
+}
+
+/// Every channel (one- and two-qubit Pauli channels, `DEPOLARIZE2`,
+/// correlated products, probabilities 0 and 1 included) between every gate,
+/// against an exact density matrix.
+#[test]
+fn noisy_propagation_matches_density_matrix() {
+    let mut rng = common::rng(37);
+    for seed in 0..60u64 {
+        let n = 3 + (seed as usize % 4);
+        let gates = if seed % 2 == 0 {
+            every_gate_circuit(&mut rng, n, 25)
+        } else {
+            random_gate_circuit(n, 25, seed)
+        };
+        let circuit = with_noise(&mut rng, &gates, 2 + seed as usize % 3);
+        for terms in [1, 3] {
+            let observable = random_observable(&mut rng, n, terms);
+            let got = expectation(&circuit, &observable, &exact()).unwrap();
+            let want = density_expectation(&circuit, &observable);
+            assert!(
+                (got.value - want).abs() < 1e-9,
+                "seed {seed}, {observable:?}: {} vs {want}",
+                got.value
+            );
+            assert_eq!(got.truncated_one_norm, 0.0);
+        }
+    }
+}
+
+/// A channel is moved past the Cliffords after it: an X error between two
+/// Hadamards acts on `|0>` as a Z error and leaves `<Z>` alone, a Z error
+/// between them halves it at p = 1/4, and depolarizing noise on `|+>`
+/// scales `<X>` by `1 - 4p/3`.
+#[test]
+fn channels_are_moved_past_the_clifford_frame() {
+    let z0 = vec![(1.0, vec![(0, 'Z')])];
+    let mut c = Circuit::new(1);
+    c.h(0).x_error(0, 0.3).h(0);
+    assert!((expectation(&c, &z0, &exact()).unwrap().value - 1.0).abs() < 1e-15);
+    let mut c = Circuit::new(1);
+    c.h(0).z_error(0, 0.25).h(0);
+    assert!((expectation(&c, &z0, &exact()).unwrap().value - 0.5).abs() < 1e-15);
+    let mut c = Circuit::new(1);
+    c.h(0).depolarize1(0, 0.3);
+    let x0 = vec![(1.0, vec![(0, 'X')])];
+    assert!((expectation(&c, &x0, &exact()).unwrap().value - (1.0 - 0.4)).abs() < 1e-15);
+    // On a GHZ state, `Z0 Z1` anticommutes with X and Y on either qubit:
+    // DEPOLARIZE2 flips it with probability 8/15 · p.
+    let mut c = Circuit::new(2);
+    c.h(0).cx(0, 1).depolarize2(0, 1, 0.15);
+    let zz = vec![(1.0, vec![(0, 'Z'), (1, 'Z')])];
+    let want = 1.0 - 2.0 * 0.15 * 8.0 / 15.0;
+    assert!((expectation(&c, &zz, &exact()).unwrap().value - want).abs() < 1e-15);
+}
+
+/// Correlated products on more than four qubits use the list of error
+/// masks instead of a table of factors.
+#[test]
+fn wide_correlated_errors_match_density_matrix() {
+    let mut rng = common::rng(41);
+    for seed in 0..10u64 {
+        let n = 6;
+        let mut circuit = every_gate_circuit(&mut rng, n, 20);
+        let mut products = Vec::new();
+        for _ in 0..3 {
+            let paulis: String = (0..n)
+                .map(|_| ['I', 'X', 'Y', 'Z'][rng.random_range(0..4)])
+                .collect();
+            products.push((rng.random::<f64>() * 0.3, paulis));
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.rotate_left(seed as usize % n);
+        circuit.noise(Noise::Correlated(products), &order);
+        circuit
+            .instructions
+            .extend(every_gate_circuit(&mut rng, n, 10).instructions);
+        let observable = random_observable(&mut rng, n, 2);
+        let got = expectation(&circuit, &observable, &exact()).unwrap();
+        let want = density_expectation(&circuit, &observable);
+        assert!(
+            (got.value - want).abs() < 1e-9,
+            "seed {seed}: {} vs {want}",
+            got.value
+        );
+    }
+}
+
+/// A noisy kicked Ising chain: the dropped one-norm still bounds the error,
+/// and noise leaves fewer strings than the noiseless run at the same
+/// threshold.
+#[test]
+fn noisy_truncation_is_bounded_and_keeps_fewer_strings() {
+    let edges: Vec<(usize, usize)> = (0..6).map(|q| (q, q + 1)).collect();
+    let clean = kicked_ising(7, &edges, 5, 0.7);
+    let mut noisy = Circuit::new(7);
+    for instruction in &clean.instructions {
+        noisy.instructions.push(instruction.clone());
+        if let Instruction::Gate { qubits, .. } = instruction {
+            if qubits.len() == 2 {
+                noisy.depolarize2(qubits[0], qubits[1], 0.02);
+            } else {
+                noisy.depolarize1(qubits[0], 0.01);
+            }
+        }
+    }
+    let observable: Observable = vec![(1.0, vec![(3, 'Z')]), (0.5, vec![(2, 'X'), (3, 'X')])];
+    let want = density_expectation(&noisy, &observable);
+    for atol in [1e-2, 1e-3, 1e-4] {
+        let options = PropagationOptions {
+            min_abs_coefficient: atol,
+            max_terms: None,
+        };
+        let got = expectation(&noisy, &observable, &options).unwrap();
+        let error = (got.value - want).abs();
+        assert!(
+            error <= got.truncated_one_norm + 1e-12,
+            "atol {atol}: error {error} > bound {}",
+            got.truncated_one_norm
+        );
+        let without = expectation(&clean, &observable, &options).unwrap();
+        assert!(got.peak_terms <= without.peak_terms, "atol {atol}");
+    }
+    let exact_noisy = expectation(&noisy, &observable, &exact()).unwrap();
+    assert!((exact_noisy.value - want).abs() < 1e-9);
+}
+
+/// More than 8 channels between two rotations (here after each of 12
+/// two-qubit Cliffords) are indexed by qubit; a string touching several of
+/// a channel's qubits must count that channel once.
+#[test]
+fn large_batches_of_channels_match_density_matrix() {
+    let mut rng = common::rng(43);
+    for seed in 0..8u64 {
+        let n = 5;
+        let mut circuit = Circuit::new(n);
+        for _ in 0..3 {
+            for q in 0..n {
+                circuit.ry(rng.random::<f64>() * 3.0, q);
+            }
+            for _ in 0..12 {
+                let a = rng.random_range(0..n);
+                let b = (a + rng.random_range(1..n)) % n;
+                let gate = [Gate::CX, Gate::CZ, Gate::SWAP][rng.random_range(0..3)].clone();
+                circuit.gate(gate, &[a, b]);
+                let mut p = [0.0; 15];
+                for w in p.iter_mut() {
+                    *w = rng.random::<f64>() * 0.02;
+                }
+                match rng.random_range(0..3) {
+                    0 => circuit.pauli_channel_2(a, b, p),
+                    1 => circuit.depolarize2(a, b, rng.random::<f64>() * 0.3),
+                    _ => {
+                        let others: Vec<usize> = (0..n).filter(|&q| q != a && q != b).collect();
+                        let c = others[rng.random_range(0..others.len())];
+                        circuit.noise(
+                            Noise::Correlated(vec![
+                                (0.2, "XYZ".to_string()),
+                                (0.1, "ZZX".to_string()),
+                            ]),
+                            &[a, b, c],
+                        )
+                    }
+                };
+            }
+        }
+        let observable = random_observable(&mut rng, n, 3);
+        let got = expectation(&circuit, &observable, &exact()).unwrap();
+        let want = density_expectation(&circuit, &observable);
+        assert!(
+            (got.value - want).abs() < 1e-9,
+            "seed {seed}: {} vs {want}",
+            got.value
+        );
     }
 }

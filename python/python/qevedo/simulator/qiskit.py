@@ -854,6 +854,10 @@ class QevedoEstimator(BaseEstimatorV2):
     ``data.truncated_one_norm`` (zero for exact values).
 
     ``method`` forces one: ``"statevector"`` or ``"pauli_propagation"``.
+    With a ``noise_model`` (a Qiskit Aer ``NoiseModel`` of Pauli errors,
+    placed as ``QevedoSimulator`` places them), every circuit uses Pauli
+    propagation, whose Pauli channels are exact: each damps the strings it
+    anticommutes with and adds none.
     With a nonzero ``precision``, Gaussian noise of that standard deviation
     is added to each value, as Qiskit's reference estimator does.
     Measurements at the end of a circuit are ignored.
@@ -869,9 +873,13 @@ class QevedoEstimator(BaseEstimatorV2):
         min_abs_coefficient: float = 1e-5,
         max_terms: int | None = None,
         threads=None,
+        noise_model=None,
     ):
         if method not in ("auto", "statevector", "pauli_propagation"):
             raise ValueError("method must be 'auto', 'statevector' or 'pauli_propagation'")
+        if noise_model is not None and method == "statevector":
+            raise ValueError("a noise model needs method 'pauli_propagation' (or 'auto')")
+        self._noise_model = noise_model
         self._default_precision = default_precision
         self._seed = seed
         self._method = method
@@ -903,6 +911,8 @@ class QevedoEstimator(BaseEstimatorV2):
     def _pick(self, num_qubits: int) -> str:
         if self._method != "auto":
             return self._method
+        if self._noise_model is not None:
+            return "pauli_propagation"
         return "statevector" if num_qubits <= self._statevector_max_qubits else "pauli_propagation"
 
     def _run_pub(self, pub: EstimatorPub, rng) -> PubResult:
@@ -925,7 +935,7 @@ class QevedoEstimator(BaseEstimatorV2):
                 value = float(np.real(states[id(qc)].expectation_value(op)))
             else:
                 if id(qc) not in converted:
-                    converted[id(qc)] = _convert(qc, propagation=True)[0]
+                    converted[id(qc)] = _convert_noisy(qc, self._noise_model, propagation=True)[0]
                 out = _expectation(
                     converted[id(qc)],
                     terms,

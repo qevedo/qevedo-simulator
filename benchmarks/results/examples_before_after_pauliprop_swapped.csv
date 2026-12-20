@@ -1,0 +1,3 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+pauliprop 20 steps 0.2,15,0.136,0.124,0.912,1.000
+pauliprop 5 steps 1.2,15,0.469,0.53,1.130,1.022
