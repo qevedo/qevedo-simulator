@@ -84,7 +84,10 @@ github.com/qevedo. The owner has authorised that routine to:
   `Alex <alxmorais8@msn.com>`;
 - release a patch version by bumping the version on `master`. The
   repository's own Release workflow then publishes to PyPI and creates the
-  tag. The routine never pushes tags;
+  tag. The routine never pushes tags. A Release run that fails is rerun by
+  `retry-release.yml`, up to three times, ten minutes apart (hosted macOS
+  runners are sometimes all busy): look at the run's last attempt before
+  recording that a release did not reach PyPI;
 - update qevedo.com once a release is on PyPI.
 
 Never force-push, rewrite pushed history, or delete branches, tags or

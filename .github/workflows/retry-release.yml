@@ -1,0 +1,29 @@
+name: Retry release
+
+# GitHub's hosted macOS runners are sometimes all busy: a job waits 15
+# minutes, fails with "The job was not acquired by Runner", and the release
+# never reaches PyPI. When a Release run fails, this reruns its failed jobs
+# (the ones that passed keep their results), up to three times, ten minutes
+# apart. A release that fails for a real reason fails again each time and
+# stops there.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Wait ten minutes, then rerun the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          sleep 600
+          gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
