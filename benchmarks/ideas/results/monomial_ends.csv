@@ -1,0 +1,9 @@
+family,qubits,gates,middle_gates,tail_gates,whole_seconds,middle_seconds,classical_seconds,ratio
+qft,24,320,308,12,0.080,0.066,0.0003,0.824
+phase_estimation,24,334,334,0,0.094,0.082,0.0000,0.875
+adder,24,89,22,67,0.043,0.020,0.0004,0.478
+adder_classical,24,78,17,0,0.036,0.017,0.0000,0.476
+ghz,24,24,1,23,0.020,0.008,0.0001,0.402
+qaoa,24,138,138,0,0.058,0.058,0.0000,0.996
+heisenberg,24,288,277,11,0.292,0.274,0.0000,0.938
+quantum_volume,24,3168,3168,0,0.231,0.233,0.0000,1.010
