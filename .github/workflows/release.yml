@@ -43,6 +43,11 @@ jobs:
           elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "$tag is already released: nothing to do"
             release=false
+          elif curl -fsS -o /dev/null "https://pypi.org/pypi/qevedo-simulator/$version/json"; then
+            # Published, but the GitHub release (and its tag) is missing:
+            # its job failed after the upload. PyPI takes a version once.
+            echo "::warning::$version is on PyPI but has no tag $tag: create the GitHub release by hand"
+            release=false
           else
             release=true
           fi

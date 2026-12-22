@@ -87,7 +87,12 @@ github.com/qevedo. The owner has authorised that routine to:
   tag. The routine never pushes tags. A Release or CI run that fails because a job never
   got a runner is rerun by `retry-release.yml`, up to three times, ten
   minutes apart (hosted macOS runners are sometimes all busy): look at the run's last attempt before
-  recording that a release did not reach PyPI;
+  recording that a release did not reach PyPI. If the run published to
+  PyPI but its `github-release` job failed with "Resource not accessible by
+  integration", the release's commit differs from `master` in a workflow
+  file, and the workflow's token may not create its tag: record it and
+  leave the GitHub release to the owner (later runs see the version on
+  PyPI and do not publish again);
 - update qevedo.com once a release is on PyPI.
 
 Never force-push, rewrite pushed history, or delete branches, tags or
