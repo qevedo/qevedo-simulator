@@ -1,14 +1,15 @@
-name: Retry release
+name: Retry runs that lost a runner
 
 # GitHub's hosted macOS runners are sometimes all busy: a job waits 15
-# minutes, fails with "The job was not acquired by Runner", and the release
-# never reaches PyPI. When a Release run fails, this reruns its failed jobs
-# (the ones that passed keep their results), up to three times, ten minutes
-# apart. A release that fails for a real reason fails again each time and
-# stops there.
+# minutes, is cancelled with "The job was not acquired by Runner", and the
+# run fails though nothing is wrong (a release then never reaches PyPI).
+# When a run of the workflows below fails with a job that never got a
+# runner, this reruns its failed jobs (the ones that passed keep their
+# results), up to three times, ten minutes apart. A run whose jobs all
+# ran and failed is left alone: that failure is real.
 on:
   workflow_run:
-    workflows: [Release]
+    workflows: [Release, CI]
     types: [completed]
 
 jobs:
@@ -20,10 +21,17 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Wait ten minutes, then rerun the failed jobs
+      - name: Rerun the failed jobs if one never got a runner
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
+          lost=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.runner_id == 0 and (.steps | length) == 0 and (.conclusion == "cancelled" or .conclusion == "failure"))] | length')
+          if [ "$lost" -eq 0 ]; then
+            echo "Every failed job ran: not a lost runner, nothing to retry."
+            exit 0
+          fi
+          echo "$lost job(s) never got a runner: rerunning in ten minutes."
           sleep 600
           gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
