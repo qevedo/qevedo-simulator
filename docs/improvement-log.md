@@ -77,6 +77,13 @@ be small: a test loop calling the reference simulator on a 6-step cone
 Fixed-order paired timings of millisecond calls carried a 4% order bias
 here; randomise the order.
 
+**Release.** 0.1.30 is on PyPI (Release run 51025457732, second attempt,
+started by `retry-release.yml` after the first lost its macOS runner). Its
+`github-release` job failed with HTTP 403 ("Resource not accessible by
+integration"), so the `v0.1.30` tag and GitHub release are missing; left
+to the owner. qevedo.com (ce7eba7: home highlight, benchmarks entry,
+methods entry) was live within minutes of the push.
+
 **Next.** Cones for sums of terms that share most of their qubits (one
 state vector for several terms); MPS for 25-81-qubit cones; cutting noisy
 circuits for Pauli propagation (channels map each string to a multiple of
