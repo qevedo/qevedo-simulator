@@ -27,6 +27,7 @@ benchmarks/
 │   ├── noisy_nearclifford*.csv noisy Clifford+T circuits: Qevedo vs Clifft, and two Qevedo builds
 │   ├── pauliprop.csv           expectation values: Qevedo vs IBM's pauli-prop
 │   ├── pauliprop_noise.csv     expectation values with depolarizing noise: Qevedo only, p = 0, 1e-3, 1e-2
+│   ├── lightcone_expectation.csv expectation values on light cones against Pauli propagation alone: Qevedo only
 │   └── stabilizer_steps.csv    how each optimisation changed the d=101 time
 ├── charts/                     SVGs drawn from results/ by plot.py
 ├── compare.py                  times Qiskit Aer and qsim on a QASM file
@@ -50,6 +51,7 @@ benchmarks/
 ├── compare_pauliprop.py        times IBM's pauli-prop on an expectation value
 ├── bench_pauliprop.py          runs Qevedo and pauli-prop on every case -> pauliprop.csv
 ├── bench_pauliprop_noise.py    the kicked Ising circuit with and without depolarizing noise -> pauliprop_noise.csv
+├── bench_lightcone.py          the kicked Ising circuit on light cones and by Pauli propagation alone -> lightcone_expectation.csv
 └── plot.py                     results/*.csv -> charts/*.svg
 ```
 
@@ -579,6 +581,42 @@ its total adds moving the Cliffords out in Python and evolving the final
 strings through them in Qiskit. Both return the same value, the same
 number of strings and the same dropped one-norm in every case.
 
+## Expectation values on light cones
+
+`bench_lightcone.py` (0.1.30, `results/lightcone_expectation.csv`) runs
+`qevedo.simulator.expectation` on the same 127-qubit kicked Ising circuit
+two ways: by default (typed light cones, a state vector on cones of at
+most 24 qubits, Pauli propagation for the rest) and with
+`max_cone_qubits=0` (Pauli propagation on the whole circuit, as before
+0.1.30), both at the default threshold 10⁻⁵. Observables: `Z62` and the
+mean magnetisation `M = Σ Z_q / 127`; θ_h = 0.4, 0.7, 1.2; 3-5 steps (and
+6 for `Z62` at θ_h ≤ 0.7). Qevedo against itself only, on the 4-vCPU VM:
+one warm-up, then 5 interleaved rounds on 4 threads and on 1, medians.
+"error" is the distance from the cone's value, which is exact when every
+term took a state vector (all cases up to 5 steps).
+
+| Steps | θ_h | Observable | Cone qubits | Pauli propagation's error | Cone, 4 threads | Pauli prop., 4 threads | Cone, 1 thread | Pauli prop., 1 thread |
+|---|---|---|---|---|---|---|---|---|
+| 5 | 0.4 | Z62 | 19 | 1.8e-4 | 0.013 s | 0.022 s | 0.037 s | 0.018 s |
+| 5 | 0.7 | Z62 | 19 | 3e-15 | 0.013 s | 0.228 s | 0.033 s | 0.919 s |
+| 5 | 1.2 | Z62 | 19 | 1.9e-4 | 0.014 s | 0.260 s | 0.036 s | 1.021 s |
+| 4 | 0.4 | M | 13 (each) | 2.4e-4 | 0.048 s | 0.038 s | 0.049 s | 0.031 s |
+| 5 | 0.4 | M | 19 (each) | 2.0e-3 | 0.779 s | 0.073 s | 1.532 s | 0.071 s |
+| 5 | 0.7 | M | 19 (each) | 3.3e-3 | 0.744 s | 0.376 s | 1.564 s | 1.052 s |
+| 5 | 1.2 | M | 19 (each) | 1.2e-3 | 0.784 s | 1.179 s | 1.486 s | 4.004 s |
+| 6 | 0.7 | Z62 | 31 (too wide) | – | 1.43 s | 3.85 s | 5.03 s | 14.34 s |
+
+At 3 and 4 steps `Z62` is exact either way and takes 0.1-1.1 ms on its
+cone against 3.6-8.0 ms; `M` at 3 steps is exact either way, 8 ms against
+9-12 ms. A sum of many local terms runs one state vector
+per term: `M` at 5 steps and θ_h = 0.4 is 10.7× slower than Pauli
+propagation on 4 threads (21× on one), for an exact value where Pauli
+propagation is off by 2.0e-3; pass `max_cone_qubits=0` to keep the old
+behaviour. Above 24 qubits the cone still pays: Pauli propagation on the
+reduced circuit skips the passes over its strings for every dropped
+rotation (6 steps, θ_h = 0.7: same 11.5 M strings, 2.7× faster on 4
+threads, 2.9× on one; the value moves 4.8e-5, both truncated).
+
 ## Reproducing
 
 ```sh
@@ -633,6 +671,9 @@ cargo run --release --example nearclifford -- 100 30 24 1000 --qasm /tmp/n.qasm
 # Pauli propagation: every case, Qevedo and pauli-prop (pip install pauli-prop).
 cargo build --release --example pauliprop
 .bench-venv/bin/python benchmarks/bench_pauliprop.py
+
+# Light cones against Pauli propagation alone (the Python package built as above).
+.bench-venv/bin/python benchmarks/bench_lightcone.py
 
 # After editing results/*.csv:
 .bench-venv/bin/python benchmarks/plot.py

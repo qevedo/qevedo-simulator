@@ -524,6 +524,10 @@ struct PyExpectationResult {
     peak_terms: usize,
     /// Pauli strings left at the end.
     final_terms: usize,
+    /// Terms evaluated exactly on a state vector of their light cone.
+    cone_terms: usize,
+    /// The most qubits of such a cone (0 if none).
+    cone_qubits: usize,
     seconds: f64,
 }
 
@@ -531,16 +535,18 @@ struct PyExpectationResult {
 impl PyExpectationResult {
     fn __repr__(&self) -> String {
         format!(
-            "ExpectationResult(value={}, truncated_one_norm={:e}, peak_terms={})",
-            self.value, self.truncated_one_norm, self.peak_terms
+            "ExpectationResult(value={}, truncated_one_norm={:e}, peak_terms={}, cone_terms={}, cone_qubits={})",
+            self.value, self.truncated_one_norm, self.peak_terms, self.cone_terms, self.cone_qubits
         )
     }
 }
 
-/// `<0|U† O U|0>` by Pauli propagation; see `qevedo.simulator.expectation`.
-/// `terms` are `(Pauli string, coefficient)` pairs.
+/// `<0|U† O U|0>` on light cones and by Pauli propagation; see
+/// `qevedo.simulator.expectation`. `terms` are `(Pauli string,
+/// coefficient)` pairs.
 #[pyfunction]
-#[pyo3(signature = (circuit, terms, min_abs_coefficient = 1e-5, max_terms = None, threads = None))]
+#[pyo3(signature = (circuit, terms, min_abs_coefficient = 1e-5, max_terms = None, threads = None, max_cone_qubits = 24))]
+#[allow(clippy::too_many_arguments)]
 fn expectation(
     py: Python<'_>,
     circuit: &PyCircuit,
@@ -548,6 +554,7 @@ fn expectation(
     min_abs_coefficient: f64,
     max_terms: Option<usize>,
     threads: Option<&Bound<'_, PyAny>>,
+    max_cone_qubits: usize,
 ) -> PyResult<PyExpectationResult> {
     use qvd::pauliprop::{Observable, PropagationOptions, parse_pauli};
     let observable: Observable = terms
@@ -561,7 +568,7 @@ fn expectation(
     let placement = parse_threads(threads)?;
     let circuit = circuit.inner.clone();
     let result = compute_shared(py, placement, move || {
-        qvd::pauliprop::expectation(&circuit, &observable, &options)
+        qvd::lightcone::expectation(&circuit, &observable, &options, max_cone_qubits)
     })
     .map_err(value_error)?;
     Ok(PyExpectationResult {
@@ -570,6 +577,8 @@ fn expectation(
         rotations: result.rotations,
         peak_terms: result.peak_terms,
         final_terms: result.final_terms,
+        cone_terms: result.cone_terms,
+        cone_qubits: result.cone_qubits,
         seconds: result.seconds,
     })
 }

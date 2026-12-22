@@ -779,6 +779,28 @@ value is closer to converged at the same threshold. No other tool was
 timed with noise. Values are checked against Aer's density matrix with
 the same noise model on small circuits.
 
+**On the light cone** (0.1.30). `expectation` first cuts the circuit
+down to the observable's light cone: walking back from the observable,
+each qubit carries the Paulis the observable can have there, and a gate
+that commutes with all of them is dropped (a diagonal gate where only Z
+can be, an X rotation where only X can be, any gate outside its reach),
+as are controlled gates on qubits still in `|0>`. When the rest acts on
+at most `max_cone_qubits` qubits (24 by default) and holds a non-Clifford
+rotation, a state vector on those qubits gives the value exactly; the
+whole observable is tried first, then each term. On the kicked Ising
+circuit `<Z62>` after 5 steps has a 19-qubit typed cone (the plain light
+cone has 81 qubits) and comes out exact in 0.013-0.014 s on 4 threads,
+where Pauli propagation at 10⁻⁵ took 0.022-0.26 s and was off by up to
+1.9e-4 (`benchmarks/bench_lightcone.py`, Qevedo only). Weak spot: a sum of
+many local terms runs one state vector per term, so the mean
+magnetisation at 5 steps, θ_h = 0.4, took 0.78 s instead of 0.073 s (for
+an exact value where Pauli propagation was 2.0e-3 off);
+`max_cone_qubits=0` restores Pauli propagation alone. Wider cones go to
+Pauli propagation on the reduced circuit, which skips the dropped
+rotations (6 steps, θ_h = 0.7: 2.7× faster, same strings). Noisy circuits
+and Clifford circuits are not cut. Details in
+[benchmarks/README.md](benchmarks/README.md#expectation-values-on-light-cones).
+
 ## How many qubits?
 
 A full state of *n* qubits holds 2ⁿ amplitudes: 8 bytes each in single
@@ -820,7 +842,9 @@ print(result.counts, result.backend)   # backend chosen automatically
 run(open("circuit.qasm").read(), shots=1000)   # OpenQASM 2 or 3 text
 state = statevector(Circuit(3).h(0).cx(0, 1))  # NumPy array if installed
 
-# <0|U† O U|0> by Pauli propagation, any size up to 1024 qubits.
+# <0|U† O U|0>, any size up to 1024 qubits: exactly on a state vector of
+# the observable's light cone when it has at most max_cone_qubits=24
+# qubits, else by Pauli propagation.
 ghz = Circuit(100).h(0)
 for q in range(99):
     ghz.cx(q, q + 1)
@@ -1023,7 +1047,10 @@ let shot_major = samples.detectors_shot_major(); // one byte per detector and sh
 Expectation values come from `qvd::pauliprop::expectation`, for circuits
 of any gates except two- and more-qubit `Unitary` matrices, with Pauli
 noise channels anywhere (`c.depolarize1(q, p)`, `c.depolarize2(a, b, p)`,
-`c.noise(...)`):
+`c.noise(...)`). `qvd::lightcone::expectation(&circuit, &observable,
+&options, 24)` runs light cones of up to 24 qubits on a state vector
+first (any gates there, `Unitary` matrices included), and
+`qvd::lightcone::cone` returns the reduced circuit itself:
 
 ```rust
 use qvd::library::{eagle_heavy_hex, kicked_ising};

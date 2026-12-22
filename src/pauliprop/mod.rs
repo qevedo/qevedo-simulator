@@ -153,6 +153,12 @@ pub struct Expectation {
     pub peak_terms: usize,
     /// Strings left at the end.
     pub final_terms: usize,
+    /// Terms of the observable evaluated exactly on a state vector of their
+    /// light cone ([`crate::lightcone::expectation`]); 0 from Pauli
+    /// propagation alone.
+    pub cone_terms: usize,
+    /// The most qubits of such a cone.
+    pub cone_qubits: usize,
     pub seconds: f64,
 }
 

@@ -1182,7 +1182,69 @@ backprop for every parameterized gate family (native and decomposed) and
 random circuits, and `qevedo.simulator.gradient` against finite differences.
 Six mutations of the Rust module and nine of the device each fail a test.
 
-## 12. Not done yet
+## 12. Light cones (`lightcone.rs`)
+
+`qvd::lightcone::expectation` computes `<0|U† O U|0>` on the part of the
+circuit the observable depends on, and `qvd::lightcone::cone` returns that
+part as a circuit on its own qubits. Python's `expectation` uses it by
+default (`max_cone_qubits=24`).
+
+**Typed backward cone.** Each qubit carries a set of Pauli letters; the
+propagated observable always lies in the span of the products of the
+sets (with I). Walking from the last gate, a gate whose qubits all have
+empty sets is dropped. For any other gate `G` on up to three qubits,
+every product `P` of its qubits' sets is conjugated, `G† P G`, from the
+gate's matrix and expanded in the `4^k` Paulis (`Tr(T G† P G) / 2^k`). If
+every product comes back as itself, `G` commutes with everything the
+observable can be there and is dropped; otherwise the new sets are the
+letters that appear (with a coefficient above 1e-12). One rule covers
+every gate: diagonal gates where only Z can be are dropped, X rotations
+where only X can be, a Clifford maps the sets exactly, a kept `RZZ`
+between `{X}` and nothing leaves `{X, Y}` and `{Z}`. Gates on four or more
+qubits make their qubits "anything". The transfer of each named gate is
+memoised per pattern of sets (the kicked Ising circuit has two gates).
+
+**Forward from `|0...0>`.** A qubit touched only by diagonal gates is still
+`|0>` (a diagonal gate keeps `|0> ⊗ ψ` a product), so a controlled gate
+with such a control is the identity and a diagonal gate on such qubits
+only adds a global phase; both are dropped before the backward walk.
+
+**Routing.** No cut for noisy circuits or Clifford circuits (Pauli
+propagation keeps one string per term there). Otherwise the whole
+observable's cone runs on a state vector when it has at most
+`max_cone_qubits` qubits and a non-Clifford rotation; failing that, each
+term's cone, cheapest first, while their work (gates × amplitudes) stays
+within one state vector of the limit over the whole circuit, so a
+Hamiltonian of thousands of terms cannot turn into thousands of wide state
+vectors. The rest goes to Pauli propagation on its own cone. Cones of at
+most 10 qubits run gate by gate on a plain dense vector (the fused state
+vector's fixed costs were 0.2 ms against 0.02 ms for a 7-qubit, 21-gate
+cone), larger ones on the fused double-precision state vector of
+`adjoint`'s values-only pass.
+
+**Measured** (`benchmarks/bench_lightcone.py`, 127-qubit kicked Ising,
+see benchmarks/README.md): `<Z62>` cones of 1, 4, 7, 13, 19, 31 qubits for
+1 to 6 steps (the plain light cone: 25, 43, 62, 73, 81, 91), exact values
+up to 5 steps in 0.1-14 ms; the mean magnetisation is slower than Pauli
+propagation where that was already nearly exact (one state vector per
+term). Above the limit, Pauli propagation on the reduced circuit was
+2.4-2.9× faster than on the whole circuit at 6 steps.
+
+**Correctness** (`tests/lightcone.rs`): 300 random circuits of every gate,
+random one- to four-qubit unitaries and diagonal unitaries, barriers and
+angles at multiples of π/2, the reduced circuit against the whole circuit
+on the reference simulator; every route (limits 0, 2, 4, 6, 30 on 200 more)
+against the reference; wider cones on the fused state vector; the budget;
+the kicked Ising cones' widths and values against exact Pauli propagation
+at 127 qubits. Six mutations (diagonal gates always dropped at the front,
+controls read from the target, letters overwritten instead of joined,
+letters shifted, the Y phase in the dense value, the budget ignored) each
+fail 1-5 tests; another (checking only
+`P`'s own coefficient for commutation) survives and is equivalent:
+conjugation keeps the Hilbert-Schmidt norm, so a coefficient of 1 on `P`
+leaves 0 for every other Pauli.
+
+## 13. Not done yet
 
 - **Calibration.** Fusion width (4) and region size (2^14 blocks) are fixed
   defaults chosen from the measurements above. A per-machine calibration
@@ -1193,11 +1255,14 @@ Six mutations of the Rust module and nine of the device each fail a test.
 - **Other backends.** A cost-based selector calibrated on this machine
   (the current one compares rough work estimates) is on the roadmap in the
   README.
-- **Pauli propagation.** Truncation by Pauli weight, and Pauli noise
-  channels (which damp anticommuting strings and make truncation provably
-  accurate, Angrisani et al., arXiv:2501.13101), are not implemented. Two-
+- **Light cones.** Cones wider than a state vector could run on the MPS
+  backend (31-81 qubits on the kicked Ising circuit at 6-10 steps); terms
+  sharing most of a cone could share one state vector; noisy cones could
+  run on Pauli propagation's damping or a density matrix.
+- **Pauli propagation.** Truncation by Pauli weight is not implemented. Two-
   and more-qubit `Unitary` gates are rejected; a KAK decomposition would
-  lower two-qubit ones to rotations. Memory, not time, limits the 20-step
+  lower two-qubit ones to rotations (inside a light cone that fits a state
+  vector they run as they are). Memory, not time, limits the 20-step
   utility circuits at fine thresholds; a more compact store than hash maps
   of full strings would reach further.
 - **Near-Clifford.** Gates after mid-circuit measurements multiply with the

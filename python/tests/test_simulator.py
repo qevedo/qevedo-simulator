@@ -302,8 +302,14 @@ def test_expectation_at_utility_scale():
             circuit.gate("rx", [q], [0.3])
         for a, b in edges:
             circuit.gate("rzz", [a, b], [-math.pi / 2])
-    result = expectation(circuit, "Z62", min_abs_coefficient=1e-8)
-    assert -1 <= result.value <= 1 and result.peak_terms > 1
+    # Pauli propagation on the whole circuit (the light cone turned off).
+    result = expectation(circuit, "Z62", min_abs_coefficient=1e-8, max_cone_qubits=0)
+    assert -1 <= result.value <= 1 and result.peak_terms > 1 and result.cone_terms == 0
+    # The same value, exactly, on the light cone: Z62's typed cone after two
+    # steps of a chain is qubits 61-63.
+    cone = expectation(circuit, "Z62")
+    assert cone.cone_terms == 1 and cone.cone_qubits == 3 and cone.truncated_one_norm == 0
+    assert cone.value == pytest.approx(result.value, abs=result.truncated_one_norm + 1e-12)
     assert expectation(circuit, [("Z62", 0.5), ("Z62", 0.5)]).value == pytest.approx(
         expectation(circuit, "Z62").value
     )
@@ -311,6 +317,53 @@ def test_expectation_at_utility_scale():
         expectation(Circuit(2).h(0).measure_all(), "Z0")
     with pytest.raises(ValueError):
         expectation(Circuit(2), {"Z0": 1j})
+
+
+def test_light_cone_expectation_matches_the_state_vector():
+    # Sparse random circuits on up to 9 qubits with local observables, so
+    # that cones are smaller than the circuit, through every route (limits
+    # 0, 3 and 24 qubits); then a 200-qubit circuit whose cones are small.
+    rng = random.Random(23)
+    gates = [("h", 1, 0), ("s", 1, 0), ("t", 1, 0), ("sx", 1, 0), ("rx", 1, 1), ("ry", 1, 1), ("rz", 1, 1),
+             ("u", 1, 3), ("cx", 2, 0), ("cz", 2, 0), ("cp", 2, 1), ("crx", 2, 1), ("rzz", 2, 1), ("rxx", 2, 1),
+             ("swap", 2, 0), ("ccx", 3, 0)]  # fmt: skip
+    routes = set()
+    for _ in range(40):
+        n = rng.randint(4, 9)
+        circuit = Circuit(n)
+        for _ in range(rng.randint(5, 30)):
+            name, arity, params = rng.choice(gates)
+            circuit.gate(name, rng.sample(range(n), arity), [rng.uniform(-3, 3) for _ in range(params)])
+        state = statevector(circuit)
+        observable = {}
+        for _ in range(rng.randint(1, 4)):
+            label = ["I"] * n
+            for q in rng.sample(range(n), rng.randint(1, 2)):
+                label[q] = rng.choice("XYZ")
+            observable["".join(label)] = rng.uniform(-1, 1)
+        want = sum(c * dense_expectation(state, label) for label, c in observable.items())
+        for limit in (0, 3, 24):
+            result = expectation(circuit, observable, min_abs_coefficient=0, max_cone_qubits=limit)
+            assert result.value == pytest.approx(want, abs=1e-10), (limit, observable)
+            assert result.cone_qubits <= limit
+            routes.add(min(result.cone_terms, 1) + (result.cone_terms == len(observable)))
+    assert routes == {0, 1, 2}  # none, some and all terms on cones
+
+    circuit = Circuit(200)
+    for q in range(200):
+        circuit.gate("ry", [q], [0.1 * (q % 7) + 0.2])
+    for q in range(0, 199, 2):
+        circuit.gate("cx", [q, q + 1])
+    for q in range(200):
+        circuit.gate("t", [q])
+        circuit.gate("rx", [q], [0.3])
+    for q in range(1, 199, 2):
+        circuit.gate("rzz", [q, q + 1], [0.7])
+    observable = {f"Z{q} X{q + 1}": 0.01 for q in range(0, 198, 3)}
+    cone = expectation(circuit, observable)
+    exact = expectation(circuit, observable, min_abs_coefficient=0, max_cone_qubits=0)
+    assert cone.cone_terms == len(observable) and cone.cone_qubits <= 8
+    assert cone.value == pytest.approx(exact.value, abs=1e-12)
 
 
 def test_expectation_against_qiskit():

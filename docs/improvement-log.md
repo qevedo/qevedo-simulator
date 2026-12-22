@@ -7,6 +7,83 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-22 — Exact expectation values on typed light cones (0.1.30)
+
+**What.** A new module, `src/lightcone.rs`, takes the owner's prototype
+of the same day (`benchmarks/ideas/lightcone.py`) into the simulator.
+`qvd::lightcone::cone` cuts a unitary circuit down to the gates an
+observable depends on: walking back from the observable, each qubit
+carries the Paulis the observable can have there, and every gate on up
+to three qubits is tested exactly from its matrix (`G† P G` expanded in
+Paulis for every product `P` of its qubits' sets): if every product comes
+back unchanged the gate is dropped, otherwise the sets become the letters
+that appear. A forward pass first drops controlled gates whose control is
+still `|0>` and diagonal gates on qubits all still `|0>`.
+`qvd::lightcone::expectation` runs the cone on a double-precision state
+vector when it has at most `max_cone_qubits` qubits and a non-Clifford
+rotation (the whole observable first, then each term, within a work
+budget of one state vector of the limit over the whole circuit), and the
+rest by Pauli propagation on its own cone. Python's `expectation` uses it
+by default (`max_cone_qubits=24`; 0 is the old behaviour), and with it
+the Qiskit estimator and the PennyLane device's propagation path; the
+result gains `cone_terms` and `cone_qubits`.
+
+**Why.** The prototype's numbers (19 qubits for `<Z62>` at 5 steps where
+the plain cone has 81) and the owner's note to take it early; it was Next
+item 25. It turns Pauli propagation's truncated values into exact ones
+wherever the typed cone fits, can be checked exactly end to end today,
+and was chosen over Next item 1 (cheaper noise in Pauli propagation, a
+speed-up of an approximate method) because it fixes accuracy. Research:
+light-cone reduction is standard in classical checks of hardware
+experiments (e.g. arXiv:2612.10163 removes "provably irrelevant" gates;
+light-cone cancellation for VQE on noisy Max-Cut, arXiv:2404.19497; and
+arXiv:2606.20441 notes that a plain light-cone cut made before Pauli noise
+amplification gives an invalid observable, one reason noisy circuits are
+not cut here; all three read from search abstracts only). The typed rule
+from the gate matrices, rather than per-gate tables, is ours.
+
+**Measured** (`benchmarks/bench_lightcone.py`, `results/lightcone_expectation.csv`;
+4-vCPU VM, Qevedo against itself, 5 interleaved rounds, medians).
+127-qubit kicked Ising at threshold 10⁻⁵: `<Z62>` exact up to 5 steps
+(19-qubit cones) in 0.1-14 ms; at 5 steps 0.013-0.014 s against Pauli
+propagation's 0.022-0.26 s on 4 threads and 0.033-0.037 s against
+0.018-1.02 s on one (θ_h = 0.4 one thread is the one row where it is
+slower, 2×), where Pauli propagation was off by 1.8e-4 (θ_h = 0.4) and
+1.9e-4 (1.2). Mean magnetisation (127 terms, one cone each): exact, but
+0.78 s against 0.073 s at 5 steps θ_h = 0.4 (Pauli propagation 2.0e-3
+off), 0.74 against 0.38 s at 0.7 (3.3e-3 off), 0.78 against 1.18 s at 1.2
+(1.2e-3 off). Six steps (31-qubit cone, too wide): Pauli propagation on
+the reduced circuit 1.43 s against 3.85 s (4 threads) and 5.03 against
+14.34 s (one), the same 11.5 M strings, the value moving 4.8e-5 (both
+truncated). The cones' widths for 1-4 steps (1, 4, 7, 13) match the
+prototype's. Rust examples: nine of ten `.text` byte-identical with the
+old tree at the same version; `pauliprop` (its result struct grew two
+fields) runs 2,899,903,072 instructions against 2,899,903,025 (callgrind,
+8 steps, one thread). Python, Clifford circuit (1000 qubits, 2,000-term
+Hamiltonian, the PennyLane benchmark's shape), random-order pairs against
+`max_cone_qubits=0`: median 1.002 over 600.
+
+**Variants dropped.** The fused state vector for every cone (0.2 ms of
+fixed cost on a 7-qubit cone: `M` at 3 steps 40 ms against Pauli
+propagation's 10 ms; with cones of ≤ 10 qubits on a plain dense vector,
+12 ms, and 8 ms in the benchmark); the plain vector up to 14 qubits
+(13-qubit cones 91 ms against 62 ms); a cone walk without the named-Clifford
+shortcut (14% slower on the Clifford case, paired; then 5% in a fixed
+order whose A/A read 3.7%, then 1.002 in random order).
+
+**Learned.** Run a probe that builds dense states only on cones known to
+be small: a test loop calling the reference simulator on a 6-step cone
+(31 qubits, 32 GB) was what the kernel killed, not the code under test.
+Fixed-order paired timings of millisecond calls carried a 4% order bias
+here; randomise the order.
+
+**Next.** Cones for sums of terms that share most of their qubits (one
+state vector for several terms); MPS for 25-81-qubit cones; cutting noisy
+circuits for Pauli propagation (channels map each string to a multiple of
+itself, so the same typed sets hold; the 6-step speed-up would carry
+over); the cone's exact values as the reference for Pauli propagation's
+real truncation error.
+
 ## 2026-12-22 — An idea measured: exact expectation values on a typed light cone (no release)
 
 An interactive session of the owner's. No code of the simulator changed.

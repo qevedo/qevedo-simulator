@@ -11,6 +11,7 @@ pub mod circuit;
 pub mod fusion;
 pub mod kernels;
 pub mod library;
+pub mod lightcone;
 pub mod matrix;
 mod measure;
 pub mod memory;

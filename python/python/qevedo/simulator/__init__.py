@@ -319,10 +319,25 @@ def expectation(
     max_terms: int | None = None,
     threads: int | str | None = None,
     noise_model=None,
+    max_cone_qubits: int = 24,
 ) -> ExpectationResult:
-    """``<0...0| U† O U |0...0>`` for a unitary circuit ``U`` by Pauli
-    propagation, for any number of qubits up to 1024, or ``Tr(O C(ρ0))`` for
-    a circuit ``C`` with Pauli noise channels.
+    """``<0...0| U† O U |0...0>`` for a unitary circuit ``U`` on the
+    observable's light cone and by Pauli propagation, for any number of
+    qubits up to 1024, or ``Tr(O C(ρ0))`` for a circuit ``C`` with Pauli
+    noise channels.
+
+    The value depends only on the gates that can change the observable as
+    it is carried back through the circuit. Each qubit carries the Paulis
+    the observable can have there; a gate that commutes with all of them
+    (a diagonal gate where only Z can be, a gate outside the observable's
+    reach) is dropped, as are controlled gates on qubits still in ``|0>``.
+    When what is left acts on at most ``max_cone_qubits`` qubits and holds a
+    non-Clifford rotation, it runs on a double-precision state vector of
+    those qubits: exact, with no truncation, whatever the circuit's width.
+    The whole observable is tried first, then each term; the result's
+    ``cone_terms`` and ``cone_qubits`` say how many terms took this route
+    and the widest cone. ``max_cone_qubits=0`` turns it off (a 24-qubit
+    cone takes 256 MB).
 
     The observable ``O`` is a Pauli string, a ``{string: coefficient}``
     dict, a list of ``(string, coefficient)`` pairs, or a Qiskit
@@ -358,6 +373,7 @@ def expectation(
         min_abs_coefficient=min_abs_coefficient,
         max_terms=max_terms,
         threads=threads,
+        max_cone_qubits=max_cone_qubits,
     )
 
 
