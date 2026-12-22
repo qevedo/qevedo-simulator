@@ -41,6 +41,27 @@ In priority order. Replace this list at the end of each run.
 22. **Debug-build overflow in `NearClifford::on_positions`** (> 64 active qubits in symbolic mode; harmless in release). Also makes `sign_registers_match_frames_one_insertion_at_a_time` panic in a debug `cargo test --lib noisy` (2026-12-12, on 0.1.24 too).
 23. **Memory-neutral reuse of the top-level dense buffers.**
 24. **Rerun `compare_nearclifford.py`** (noiseless near-Clifford against Aer, 0.1.0 table) under the rules.
+25. **Exact expectation values on a typed light cone** (2026-12-22, the
+    owner's session; `benchmarks/ideas/lightcone.py`,
+    `benchmarks/ideas/results/lightcone.csv`; a Python prototype, take it
+    early). `<O>` depends only on the gates in O's backward light cone; a
+    state-vector run on the cone's qubits is exact for any circuit width.
+    The plain cone is useless on the 127-qubit kicked Ising circuit (25
+    qubits after 1 step, 43 after 2). Tracking which Paulis the propagated
+    observable can have on each qubit (a diagonal gate where only Z can be
+    is dropped; a kept one leaves only Z on its other qubits) gives 1, 4, 7,
+    13, 19, 31, 40, 54, 65, 81 qubits for 1 to 10 steps. `<Z62>` at 5 steps:
+    19 qubits, 0.019 s through Python, equal to Pauli propagation's value
+    to 12 digits (0.100 s, 1.3 M strings, and a reported
+    `truncated_one_norm` of 4.7: that bound is far too loose there).
+    Untried: in Rust as a step of `expectation` and of the estimators
+    (cone first, then the cheapest backend for what is left: state vector,
+    MPS for the 31-81-qubit cones, Pauli propagation); 6 steps on 31 qubits
+    in single precision (not run: the machine was shared); tighter types
+    (Clifford gates map types exactly; angles at multiples of π/2);
+    sums of observables sharing one cone; the same pruning for sampling a
+    few measured qubits; the cone's value as the reference that measures
+    Pauli propagation's real truncation error (**Next** 2 and the paper).
 
 ## Worked
 
@@ -284,6 +305,7 @@ what new fact would justify another attempt.
 
 ## Considered, not tried
 
+- **Ideas from the owner's 2026-12-22 session, not measured** (the measured one is the typed light cone in **Next**). (a) The circuit's ends for sampling: diagonal gates just before the measurements dropped, and a trailing run of classical gates (X, CX, CCX, SWAP) applied to the sampled bits instead of the state. (b) Live width: a qubit is not in the state until its first gate and leaves it after its last measurement, with gates reordered to keep the peak small (GHZ chains, phase estimation, Bernstein-Vazirani run on a few qubits); the near-Clifford backend's dry-run peak is the same idea. (c) Independent parts of a circuit simulated separately and their samples joined. (d) The compiler's boundary-aware outputs (qcc `experiments.md` Next 21) need a distribution check: the simulator as the compiler's checker, by backend.
 - **Research this run** (2026-12-20, three searches): Angrisani, Mele, Rudolph, Cerezo, Holmes, "Simulating quantum circuits with arbitrary local noise using Pauli Propagation" (arXiv:2501.13101; id and title checked): local noise damps high-weight Paulis, truncation by path weight; Schuster, Yin, Gao, Yao, "A polynomial-time classical algorithm for noisy quantum circuits" (arXiv:2407.12768, PRX 15, 041018, 2025); IBM's pauli-prop guide "simulate noisy expectation values" (Pauli-Lindblad noise damping strings by `e^{-2γ}`). Chosen over the Next list's top item (Clifft's few-T lead, worked on in the last seven simulator runs with shrinking gains) because noisy expectation values at 127 qubits were a missing capability, pauli-prop already has it, and it is checkable exactly against a density matrix.
 - **Weight truncation of the propagated strings** (2026-12-20, not built): the strings live behind the Clifford frame, so their stored weight is not the weight of the Heisenberg-picture operator `K† P K`; truncating by stored weight would cut the wrong strings. Noise damps the true weights already (the channels are moved through the frame). Retry with the frame's images of each string's support, or for circuits without a frame.
 - **Deferring channels past commuting rotations** (2026-12-20, not built; Next item 1a): in the kicked Ising circuit DEPOLARIZE1(q) commutes with the RX(q) before it, but the DEPOLARIZE2s after the RZZ layer must still be applied a few at a time across the next RX layer (each RX's Pauli, moved through the RZZ layer, touches the neighbouring pairs), so the per-rotation factor work would only shrink for the one-qubit channels.

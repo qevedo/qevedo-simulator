@@ -7,6 +7,50 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-22 — An idea measured: exact expectation values on a typed light cone (no release)
+
+An interactive session of the owner's. No code of the simulator changed.
+
+**What.** `benchmarks/ideas/lightcone.py`, a Python prototype: walk the
+circuit backwards from the observable, keep the gates it depends on, and
+run only those, on their qubits, with `statevector`. Two cones: the plain
+one (a gate touching the cone is kept and all its qubits join), and a
+typed one, where each cone qubit carries which of X, Y, Z the propagated
+observable can have there. A diagonal gate where only Z can be is dropped;
+one that is kept mixes X and Y where they are and can leave only a Z on
+its other qubits; X rotations likewise with X; any other gate makes its
+qubits "anything".
+
+**Why.** The owner asked for new ideas. `expectation` is Pauli propagation
+only: approximate once it truncates, with a bound that says little.
+Nothing in `experiments.md` uses the light cone.
+
+**Measured** (`results/lightcone.csv`; i9-14900K shared with a VM, single
+runs through Python, so times are rough). Kicked Ising on 127 qubits
+(Kim et al.; QCC's `ibm_sherbrooke` couplings, θ = 0.7), `<Z62>`:
+
+| Steps | Plain cone | Typed cone | Typed, exact | Pauli propagation |
+|---|---|---|---|---|
+| 1 | 25 q | 1 q | 0.001 s | 0.004 s |
+| 2 | 43 | 4 | 0.001 s | 0.004 s |
+| 3 | 62 | 7 | 0.001 s | 0.004 s |
+| 4 | 73 | 13 | 0.002 s | 0.006 s, 2,774 strings |
+| 5 | 81 | 19 | 0.019 s | 0.100 s, 1.3 M strings, bound 4.7 |
+| 6 | 91 | 31 | not run | 1.35 s, 11 M strings, bound 280 |
+| 10 | 118 | 81 | too wide | 43.7 s, 63 M strings, bound 11,000 |
+
+The two values agree to 12 digits at every step both ran (1 to 5). On 40
+random 8-qubit circuits with random two-qubit observables both cones match
+the full state vector to 6e-16.
+
+**Learned.** The plain cone fails on this circuit only because the rzz
+gates of one layer are written one after another: types see that they
+commute. At 5 steps Pauli propagation's value was exact to 12 digits
+while its `truncated_one_norm` said 4.7: the cone is the reference that
+shows how loose that bound is.
+
+**Next.** The typed light cone item in `experiments.md`'s Next list.
+
 ## 2026-12-20 — Pauli noise in Pauli propagation (0.1.29)
 
 **What.** `src/pauliprop/mod.rs`: `expectation` takes circuits with Pauli
