@@ -7,6 +7,42 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-23 — Two ideas measured: sweep sampling and number sectors (no release)
+
+An interactive session of the owner's. No code of the simulator changed.
+
+**Why.** The owner asked for ideas far from the log's usual ones and for
+prototypes of three; two are the simulator's (the third is the
+compiler's, in qevedo/qcc).
+
+**Samples from a sweep** (`benchmarks/ideas/sweep_sampling.py`). Sampling
+needs no state of every qubit: finish one qubit (its remaining gates and
+whatever they depend on), measure it, drop it, go on. The state is the
+band of qubits in progress. On the 127-qubit kicked Ising circuit the
+band is 1, 7, 12, 17, 24 and 29 qubits at 1 to 6 steps. The NumPy
+prototype draws an exact shot in 0.003 s at 2 steps, 0.011 s at 3 and
+0.82 s at 4; the simulator today picks the MPS, which took 33.4 s for
+100 shots at 2 steps (fidelity 0.99964, 4 threads) and did not finish
+3 steps in 120 s. Checked: 600 samples on small random circuits, each
+with exactly the full state's probability, and the frequencies of 4000
+shots of one circuit. Steps 5 and 6 were not run (shared machine).
+
+**A particle number read off the gates** (`benchmarks/ideas/number_sector.py`).
+Hopping circuits keep the number of 1s; the state then has C(n, k)
+amplitudes. At 4 particles in 32 qubits that is 35,960, simulated
+exactly in 0.05 s by NumPy where the MPS needs 13.3 s and the state
+vector 67.8 s; at 40 qubits 0.15 s against 23.5 s (and the MPS's
+fidelity is 0.99978, the sector's result exact). At half filling the
+gain is the amplitude count alone, 6.2x at 24 qubits, and the NumPy
+prototype is slower than the Rust state vector there (10 s against
+0.40 s). Checked: 12 circuits against Qiskit's full state, and the
+state against the simulator's own up to 24 qubits.
+
+**Limits.** Prototypes in NumPy against the simulator in Rust; one
+circuit family each, of our own; the simulator's runs were held to 4
+threads and 120 s because the machine was shared. Nothing here is a
+publishable comparison. Both are in **Next** (26, 27) of `experiments.md`.
+
 ## 2026-12-22 — Exact expectation values on typed light cones (0.1.30)
 
 **What.** A new module, `src/lightcone.rs`, takes the owner's prototype
