@@ -30,6 +30,10 @@ pub enum Backend {
     /// any size, exponential only in the number of non-Clifford rotations
     /// whose effect is still active.
     NearClifford,
+    /// The basis states with a fixed number of 1s (`crate::sector`): exact,
+    /// for circuits whose gates, after those preparing a basis state, never
+    /// change the number of 1s, on `C(n, k)` amplitudes instead of `2^n`.
+    NumberSector,
 }
 
 /// Simulator settings.
@@ -184,7 +188,7 @@ pub(crate) fn terminal_measurements(circuit: &Circuit) -> Option<usize> {
 /// Count sampled basis states as classical bitstrings: map each outcome to
 /// an integer key, sort and count runs in parallel, and format only the
 /// distinct keys.
-fn count_outcomes(
+pub(crate) fn count_outcomes(
     outcomes: &[usize],
     measures: &[(usize, usize)],
     num_clbits: usize,
@@ -296,6 +300,18 @@ pub(crate) fn bitstring(clbits: &[bool]) -> String {
 /// of amplitudes per state, and shots then run one at a time.
 const MAX_ACTIVE_QUBITS: usize = 28;
 
+/// `Backend::Auto` runs a circuit on its number sector when the sector has
+/// at most this many times fewer amplitudes than the state the other
+/// backend would hold: a pass over the sector costs more per amplitude
+/// (ranks looked up for every group, one pass per fused block, no cache
+/// blocking) than the state vector's AVX2 passes. Measured in
+/// `benchmarks/bench_sector.py` (`results/sector.csv`).
+const SECTOR_ADVANTAGE: f64 = 8.0;
+
+/// `Backend::Auto` runs a circuit on its number sector instead of a matrix
+/// product state up to this many amplitudes (16 GiB).
+const MAX_AUTO_SECTOR: f64 = (1u64 << 30) as f64;
+
 /// Whether the near-Clifford backend's dense work (about one pass over
 /// `2^peak` amplitudes per non-Clifford rotation) is well below the state
 /// vector's (about one pass over `2^n` per 8 gates, after fusion).
@@ -362,14 +378,42 @@ pub fn choose_backend<T: Real>(circuit: &Circuit, options: &Options) -> Backend 
             let fits = state_vector_fits::<T>(circuit.num_qubits);
             let peak = crate::nearclifford::peak_active_qubits(circuit)
                 .filter(|&p| p <= MAX_ACTIVE_QUBITS);
-            match peak {
+            let chosen = match peak {
                 // Only the stabilizer and near-Clifford backends sample noise.
-                Some(_) if circuit.has_noise() => Backend::NearClifford,
+                Some(_) if circuit.has_noise() => return Backend::NearClifford,
                 Some(peak) if !fits || near_clifford_is_cheaper(circuit, peak) => {
                     Backend::NearClifford
                 }
                 _ if fits => Backend::StateVector,
                 _ => Backend::Mps,
+            };
+            // The number sector, where it is much smaller than what the
+            // chosen backend would hold. The quick check refuses most
+            // other circuits at their first one-qubit gate that mixes 0
+            // and 1 (`sector::Plan::build`).
+            let largest_sector = match chosen {
+                Backend::StateVector => 2f64.powi(circuit.num_qubits as i32) / SECTOR_ADVANTAGE,
+                Backend::NearClifford => 2f64.powi(peak.unwrap_or(0) as i32) / SECTOR_ADVANTAGE,
+                // Exact, where the MPS may truncate, while it fits; but
+                // not on chains (below).
+                _ => MAX_AUTO_SECTOR.min(0.8 * physical_memory() / 16.0),
+            };
+            let plan = (!circuit.has_noise() && largest_sector >= 1.0)
+                .then(|| {
+                    crate::sector::Plan::for_circuit(
+                        circuit,
+                        options.max_fused_qubits,
+                        largest_sector as u64,
+                        true,
+                    )
+                })
+                .flatten();
+            match plan {
+                // On a chain the MPS was faster (and exact at these
+                // fillings) in `benchmarks/bench_sector.py`.
+                Some(plan) if chosen == Backend::Mps && plan.is_chain() => chosen,
+                Some(_) => Backend::NumberSector,
+                None => chosen,
             }
         }
         chosen => chosen,
@@ -404,6 +448,9 @@ fn run_on<T: Real>(
             )));
         }
         Backend::Mps => return Ok(crate::mps::run(circuit, shots, options)),
+        Backend::NumberSector => {
+            return crate::sector::run(circuit, shots, options).map_err(std::io::Error::other);
+        }
         _ => {}
     }
     let mut rng = match options.seed {

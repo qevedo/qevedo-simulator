@@ -1,0 +1,4 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+shots 24 qubits 1M shots,30,0.951,1.014,1.066,1.015
+nearclifford 100 qubits 24 T 10k shots,30,0.332,0.327,0.985,1.005
+nearclifford 100 qubits 24 T 100k shots,30,0.799,0.744,0.931,1.022

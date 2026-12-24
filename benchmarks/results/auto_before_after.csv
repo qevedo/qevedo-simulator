@@ -1,0 +1,15 @@
+case,call,before_backend,after_backend,before_median_s,after_median_s,ratio_median,ratio_min,ratio_max,rounds
+random 16q,run 1000 shots,statevector,statevector,0.006914,0.006268,0.907,0.796,1.069,7
+random 16q,choose_backend,statevector,statevector,0.000385,0.000390,1.055,0.698,1.686,7
+random 20q,run 1000 shots,statevector,statevector,0.034617,0.034577,0.995,0.965,1.068,7
+random 20q,choose_backend,statevector,statevector,0.000555,0.000612,1.095,0.680,1.744,7
+random 24q,run 1000 shots,statevector,statevector,0.411773,0.464502,1.120,1.006,1.255,7
+random 24q,choose_backend,statevector,statevector,0.000742,0.000821,0.970,0.485,1.599,7
+qft 20q,run 1000 shots,statevector,statevector,0.026188,0.024989,0.984,0.824,1.176,7
+qft 20q,choose_backend,statevector,statevector,0.000385,0.000418,1.083,0.773,1.331,7
+clifford+t 60q 12 T,run 1000 shots,near_clifford,near_clifford,0.004305,0.004249,1.012,0.721,1.386,7
+clifford+t 60q 12 T,choose_backend,near_clifford,near_clifford,0.000735,0.000759,1.059,0.598,1.361,7
+many T 60q (mps),run 1000 shots,mps,mps,0.004485,0.004738,0.957,0.829,1.280,7
+many T 60q (mps),choose_backend,mps,mps,0.000227,0.000266,1.168,0.692,1.904,7
+hopping 18q 9 ones,run 1000 shots,statevector,statevector,0.043388,0.047684,1.055,0.985,1.152,7
+hopping 18q 9 ones,choose_backend,statevector,statevector,0.000003,0.000175,42.642,21.365,69.358,7

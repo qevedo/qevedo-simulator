@@ -7,6 +7,77 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-24 — The number-sector backend (0.1.31)
+
+**What.** A sixth backend, `src/sector.rs` (`Backend::NumberSector`,
+Python `backend="number_sector"`), for circuits that never change the
+number of 1s: hopping, exchange (`XX + YY`), Givens rotations, Heisenberg
+and XXZ evolution, fermions at fixed particle number. Their state from a
+basis state with `k` ones lives on the `C(n, k)` basis states with `k`
+ones, and is simulated there exactly. `auto` takes it when the sector is
+at least 8× smaller than the state vector (or the near-Clifford dense
+state), and in place of the MPS unless the circuit is a chain of
+neighbouring pairs.
+
+**Why.** Next item 27, the owner's prototype of 2026-12-23: 32 qubits
+with 4 ones in 0.05 s in NumPy where the simulator needed 13.3 s (MPS) or
+67.8 s (state vector). It could be built and verified end to end in one
+run; sweep sampling (item 26) promises more on the kicked Ising circuit
+but needs a new schedule and band order. Fermionic simulators restrict to
+a number sector for the same reason (the Fermionic Quantum Emulator,
+Rubin et al., arXiv:2104.13944); here the symmetry is read off any
+circuit's gates.
+
+**How.** Detection: a gate on qubits no later gate has touched that maps
+the current basis state to one basis state runs classically on the start
+state (with its phase); the rest is grouped as it arrives into blocks of
+at most two qubits, each checked once complete for entries between local
+patterns of different weight, then fused to 4 qubits. `auto` refuses at
+the first non-diagonal one-qubit gate after the preparations. Indexing:
+colexicographic ranks (combinatorial number system), one table lookup per
+byte, Gosper's step for the walk. Kernel: per block, groups of states
+equal outside the block with `w` ones inside, each handled by its
+smallest member (gather by rank, the block's `w`-th sub-block, scatter),
+chunks on threads without locks. Sampling: sorted targets, one walk.
+
+**Measured** (`benchmarks/bench_sector.py`, `results/sector.csv`; Qevedo
+only, 1,000 shots, 5 interleaved rounds, 4 threads with one thread in
+brackets). Random-pair hopping: 24 qubits 3 ones 0.0048 s (0.0050)
+against the state vector's 0.63 s (1.67); 12 ones 0.99 s (2.28) against
+1.68 s (5.26); 26 qubits 13 ones 3.04 s against 11.6 s; 32 qubits 4 ones
+0.040 s against the MPS's 56.8 s; 40 qubits 4 ones 0.089 s, the MPS
+stopped at 120 s; 48 qubits 3 ones 0.041 s against 7.47 s. Qiskit's
+`PauliEvolutionGate` XXZ chain: 24 qubits 4 ones 0.017 s against 1.28 s,
+12 ones 1.38 s against 4.81 s; on the 40- and 48-qubit chains the MPS was
+1.4-2.3× faster (and exact), so `auto` leaves chains there. Every sector
+sample had `k` ones. `auto` on circuits the sector does not take
+(`compare_auto_builds.py`, 0.1.30 against 0.1.31 in fresh processes): run
+medians 0.91-1.06 over 7 rounds, the two highest rechecked over 20 at 0.96
+and 1.004. Rust examples whose code changed: within 3% on rechecks over
+30-40 rounds in both orders (shots 1.033 one way, 1.002 the other; A/A
+1.015).
+
+**Tests.** `tests/sector.rs`: 120 random conserving circuits (random
+conserving 2- and 3-qubit unitaries, `RXX`·`RYY`, `RZZ`, `SWAP`, `CZ`,
+`CSWAP`, `CP`, `RZ`, `T`, preparations before and after other gates) at
+fusion widths 1, 2, 4 against the reference simulator amplitude by
+amplitude; sampled distributions within 5σ and repeatable by seed;
+refusals; `auto`'s choices (including chains and decomposed exchange);
+48-qubit norms and fusion-width agreement. Unit tests: binomials, ranks
+against enumeration and at 63 qubits. Python: distribution and `auto`.
+Two mutations (preparations on touched qubits; weight-1 groups skipped)
+fail 3-4 of the 6 tests.
+
+**Learned.** A check every circuit pays for must stop early: fusing the
+whole circuit first cost `auto` up to 6 ms. The sector's kernel costs
+several times the state vector's per amplitude, so at half filling the
+gain is 1.1-4.1×, not the amplitude ratio. Exchange decomposed into
+one-qubit basis changes and CX ladders is not recognised.
+
+**Next.** Lower the 8× threshold to about 5 after a sweep; profile and
+speed up the kernel (an exchange-only kernel, SIMD); expectation values
+in the sector; parity and spin sectors; decomposed exchange.
+
 ## 2026-12-23 — Two ideas measured: sweep sampling and number sectors (no release)
 
 An interactive session of the owner's. No code of the simulator changed.

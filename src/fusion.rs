@@ -35,7 +35,7 @@ impl Op {
     }
 
     /// The op as a plain matrix on its controls followed by its targets.
-    fn full(&self) -> (Vec<usize>, Matrix) {
+    pub(crate) fn full(&self) -> (Vec<usize>, Matrix) {
         if self.controls.is_empty() {
             return (self.targets.clone(), self.matrix.clone());
         }

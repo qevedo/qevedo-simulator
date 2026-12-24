@@ -1,0 +1,5 @@
+case,call,before_backend,after_backend,before_median_s,after_median_s,ratio_median,ratio_min,ratio_max,rounds
+random 24q,run 1000 shots,statevector,statevector,0.453745,0.440611,0.960,0.800,1.157,20
+random 24q,choose_backend,statevector,statevector,0.000492,0.000623,1.014,0.534,1.887,20
+hopping 18q 9 ones,run 1000 shots,statevector,statevector,0.040803,0.041046,1.004,0.932,1.150,20
+hopping 18q 9 ones,choose_backend,statevector,statevector,0.000004,0.000186,38.610,20.834,74.060,20

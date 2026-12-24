@@ -114,6 +114,56 @@ def test_every_backend_samples_the_exact_distribution(backend):
         assert result.peak_active_qubits is not None
 
 
+def hopping(n, particles, layers, rng):
+    """X on `particles` random qubits, then layers of exchange (rxx, ryy)
+    and interaction (rzz) on random disjoint pairs: the number of 1s never
+    changes."""
+    circuit = Circuit(n)
+    for q in rng.sample(range(n), particles):
+        circuit.x(q)
+    for _ in range(layers):
+        order = rng.sample(range(n), n)
+        for a, b in zip(order[0::2], order[1::2]):
+            theta = rng.uniform(0.2, 1.4)
+            c, i_s = math.cos(theta / 2), 1j * math.sin(theta / 2)
+            ryy = [[c, 0, 0, i_s], [0, c, -i_s, 0], [0, -i_s, c, 0], [i_s, 0, 0, c]]
+            circuit.gate("rxx", [a, b], [theta]).unitary(ryy, [a, b])
+            circuit.gate("rzz", [a, b], [rng.uniform(-1, 1)])
+    return circuit
+
+
+def test_number_sector_samples_the_exact_distribution():
+    circuit = hopping(9, 3, 5, random.Random(3))
+    state = statevector(hopping(9, 3, 5, random.Random(3)))
+    exact = {f"{i:09b}": abs(a) ** 2 for i, a in enumerate(state) if abs(a) ** 2 > 1e-15}
+    circuit.measure_all()
+    shots = 20000
+    result = run(circuit, shots=shots, backend="number_sector", seed=2)
+    assert result.backend == "number_sector"
+    assert all(key.count("1") == 3 for key in result.counts)
+    assert_matches(result.counts, exact, shots)
+    assert run(circuit, shots=shots, backend="number_sector", seed=2).counts == result.counts
+
+
+def test_number_sector_is_chosen_where_it_is_small():
+    rng = random.Random(4)
+    wide = hopping(36, 3, 6, rng)  # 7,140 amplitudes instead of 2^36
+    wide.measure_all()
+    assert choose_backend(wide) == "number_sector"
+    result = run(wide, shots=500, seed=1)
+    assert result.backend == "number_sector"
+    assert sum(result.counts.values()) == 500
+    assert all(key.count("1") == 3 for key in result.counts)
+    half = hopping(12, 6, 4, rng)  # 924 of 4,096: the state vector is as fast
+    half.measure_all()
+    assert choose_backend(half) == "statevector"
+    broken = hopping(36, 3, 2, rng).h(0)
+    broken.measure_all()
+    assert choose_backend(broken) == "mps"
+    with pytest.raises(RuntimeError, match="number_sector"):
+        run(broken, shots=10, backend="number_sector")
+
+
 def test_stabilizer_backend_rejects_non_clifford_gates():
     with pytest.raises(RuntimeError, match="not a Clifford"):
         run(Circuit(1).t(0).measure_all(), shots=10, backend="stabilizer")

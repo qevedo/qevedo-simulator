@@ -105,6 +105,7 @@ unconditional probability; `to_stim()` writes it back as the chain.
 | `near_clifford` | Clifford circuits with few non-Clifford gates, with Pauli noise | hundreds of qubits, ~30 active |
 | `statevector` | anything that fits in memory (AVX2 kernels, gate fusion) | ~32 qubits |
 | `mps` | low-entanglement circuits | 100+ qubits, approximate beyond χ |
+| `number_sector` | circuits that never change the number of 1s (hopping, exchange, Heisenberg and fermionic evolution), exact on the `C(n, k)` basis states with `k` ones | up to 63 qubits while `C(n, k)` fits: 48 qubits with 3 ones in 0.04 s |
 
 Pass `backend=` to force one. The result reports the method that ran, its
 timings, and the MPS fidelity estimate or the near-Clifford peak active

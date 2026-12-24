@@ -10,12 +10,15 @@ simulating a large circuit is limited by **memory bandwidth**, not by
 arithmetic. Every gate on a 30-qubit state reads and writes 8–16 GiB, so the
 fastest simulator is the one that makes the fewest passes over memory.
 
-It has five backends behind one interface: an AVX2 state vector; a
+It has six backends behind one interface: an AVX2 state vector; a
 stabilizer backend for Clifford circuits, with Pauli noise and classical
 feedback, that reads Stim's circuit files and returns detection events; a
 near-Clifford backend (a Clifford frame around a small dense state, after
 Clifft) for circuits with few non-Clifford gates, noise included; a matrix
-product state backend for low-entanglement circuits; and Pauli propagation
+product state backend for low-entanglement circuits; a number-sector
+backend for circuits that never change the number of 1s (hopping,
+exchange, Heisenberg and fermionic evolution), on the `C(n, k)` basis states
+with `k` ones instead of all `2^n`; and Pauli propagation
 for expectation values of circuits far beyond any state vector, such as
 `<Z62>` of IBM's 127-qubit kicked Ising "utility" circuit, with the same
 result as IBM's pauli-prop. Qiskit (backend, primitives, dynamic circuits
@@ -801,6 +804,52 @@ rotations (6 steps, θ_h = 0.7: 2.7× faster, same strings). Noisy circuits
 and Clifford circuits are not cut. Details in
 [benchmarks/README.md](benchmarks/README.md#expectation-values-on-light-cones).
 
+### Circuits that keep the number of 1s (number sector)
+
+Exchange (`XX + YY`), Givens rotations, phases and `SWAP` never move
+amplitude between basis states with different numbers of 1s. Started from
+a basis state with `k` ones, such a circuit's state has `C(n, k)`
+amplitudes: 35,960 for 4 ones in 32 qubits instead of 4.3 billion. The
+`number_sector` backend (0.1.31) reads the property off the gates (the
+gates that prepare the start state, then blocks of at most two qubits,
+since `RXX` and `RYY` each change the number and only their product
+keeps it), and simulates exactly in the sector. `auto` uses it when the
+sector is at least 8 times smaller than the state vector, and instead of
+the MPS unless the circuit is a chain of neighbouring pairs, where the MPS
+was faster.
+
+Qevedo against itself, 1,000 shots, median of 5 interleaved runs on a
+4-vCPU VM, conversion from Qiskit not timed
+([`benchmarks/bench_sector.py`](benchmarks/bench_sector.py),
+`results/sector.csv`). `hopping` is 10 layers of `rxx·ryy·rzz` on random
+pairs (our generator); `heisenberg` is Qiskit's own
+`PauliEvolutionGate` of the XXZ chain with `LieTrotter(reps=10)`.
+
+| Circuit | Qubits | Ones | Amplitudes | Number sector, 4 threads (1) | Other backend, 4 threads (1) |
+|---|---|---|---|---|---|
+| hopping | 20 | 4 | 4,845 | **0.0078 s** (0.0050) | state vector 0.059 s (0.149) |
+| hopping | 24 | 3 | 2,024 | **0.0048 s** (0.0050) | state vector 0.63 s (1.67) |
+| hopping | 24 | 12 | 2,704,156 | **0.99 s** (2.28) | state vector 1.68 s (5.26) |
+| hopping | 26 | 13 | 10,400,600 | **3.04 s** (10.5) | state vector 11.6 s (—) |
+| hopping | 32 | 4 | 35,960 | **0.040 s** (0.036) | MPS 56.8 s (stopped at 120 s) |
+| hopping | 40 | 4 | 91,390 | **0.089 s** (0.117) | MPS stopped at 120 s |
+| hopping | 48 | 3 | 17,296 | **0.041 s** (0.030) | MPS 7.47 s (3.35) |
+| heisenberg | 24 | 4 | 10,626 | **0.017 s** (0.015) | state vector 1.28 s (3.94) |
+| heisenberg | 24 | 12 | 2,704,156 | **1.38 s** (4.16) | state vector 4.81 s (16.9) |
+| heisenberg | 48 | 3 | 17,296 | 0.054 s (0.043) | **MPS 0.039 s** (0.026) |
+
+The sector's results are exact; the MPS's estimated fidelity was
+0.999999994 or better where it finished. Weak spots, plainly: a pass over the
+sector costs several times more per amplitude than the state vector's, so
+at half filling (5-6.5× fewer amplitudes) the gain is 1.1-4.1×, and `auto`
+leaves circuits below 8× on the state vector; on 1D chains the MPS is faster
+(1.4-2.3× on the 40- and 48-qubit Heisenberg chains), which is why `auto`
+keeps them there; circuits whose exchange is written with one-qubit basis
+changes (`H`, `CX`, `RZ`, `CX`, `H`, as `qc.decompose()` or the transpiler
+write it) are not recognised by `auto`, and once the transpiler merges the
+one-qubit gates not at all. The state vector's times here are this VM's
+(26 qubits: 11.6 s for 403 gates).
+
 ## How many qubits?
 
 A full state of *n* qubits holds 2ⁿ amplitudes: 8 bytes each in single
@@ -821,7 +870,9 @@ circuits (Qevedo's stabilizer backend handles 20,000 qubits in seconds),
 Clifford circuits with a few non-Clifford gates (Qevedo's near-Clifford
 backend: 200 qubits with 20 T gates in a tenth of a second),
 low-entanglement circuits (Qevedo's MPS backend: 100 qubits and more),
-expectation values of observables that stay sparse in the Pauli basis
+circuits that keep the number of 1s (Qevedo's number sector: 48 qubits
+with 3 ones in 0.04 s), expectation values of observables that stay
+sparse in the Pauli basis
 (Qevedo's Pauli propagation: 127 qubits and up to 1024), or a few amplitudes
 rather than the whole state.
 
@@ -1006,7 +1057,10 @@ resets run on the stabilizer backend. Circuits with few non-Clifford gates
 run on the near-Clifford backend when at most 28 qubits are ever active in
 it and it is much cheaper than the state vector (or the state vector does
 not fit). Everything else runs on the state vector if it fits in 80% of
-memory, and on a matrix product state if not.
+memory, and on a matrix product state if not, except circuits that keep
+the number of 1s, which run on the number sector (`Backend::NumberSector`,
+`qvd::sector`) when it is at least 8 times smaller than the state vector,
+or in place of the MPS unless every two-qubit gate is on neighbours.
 `Backend::Mps` forces the MPS; `Options::max_bond_dimension` (default 256)
 and `Options::truncation_threshold` (default 10⁻¹⁶) set its truncation, and
 `result.stats.fidelity` reports the estimated fidelity. For many shots or

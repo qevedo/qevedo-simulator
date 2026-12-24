@@ -76,7 +76,7 @@ __all__ = [
     "__version__",
 ]
 
-BACKENDS = ("auto", "statevector", "stabilizer", "mps", "near_clifford")
+BACKENDS = ("auto", "statevector", "stabilizer", "mps", "near_clifford", "number_sector")
 
 
 def _is_qiskit(circuit) -> bool:
@@ -110,7 +110,12 @@ def run(
     ``QuantumCircuit``, or OpenQASM 2/3 text).
 
     ``backend`` is one of ``"auto"``, ``"statevector"``, ``"stabilizer"``,
-    ``"mps"`` and ``"near_clifford"``. ``precision`` (``"single"`` or
+    ``"mps"``, ``"near_clifford"`` and ``"number_sector"`` (circuits that,
+    after preparing a basis state with ``k`` ones, never change the number
+    of 1s, simulated exactly on the ``C(n, k)`` basis states with ``k``
+    ones; ``"auto"`` picks it when that is at least 8 times smaller than
+    the state vector, and instead of the MPS unless the circuit is a
+    chain of neighbouring pairs). ``precision`` (``"single"`` or
     ``"double"``) applies to the state vector. ``max_bond_dimension`` and
     ``truncation_threshold`` control the MPS: at most that many singular
     values per bond, and the smallest are dropped while the sum of their

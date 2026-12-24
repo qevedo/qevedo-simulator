@@ -20,6 +20,7 @@ pub mod nearclifford;
 pub mod pauliprop;
 pub mod qasm;
 pub mod reference;
+pub mod sector;
 pub mod simd;
 pub mod simulator;
 pub mod stabilizer;

@@ -1244,7 +1244,75 @@ fail 1-5 tests; another (checking only
 conjugation keeps the Hilbert-Schmidt norm, so a coefficient of 1 on `P`
 leaves 0 for every other Pauli.
 
-## 13. Not done yet
+## 13. Number sectors (`sector.rs`)
+
+`Backend::NumberSector` runs circuits that never change the number of 1s
+(exchange `XX + YY`, Givens rotations, phases, `SWAP`, `CSWAP`: hopping,
+Heisenberg and XXZ evolution, Jordan-Wigner fermions at fixed particle
+number) on the `C(n, k)` basis states with `k` ones. Fermionic simulators
+restrict to a number sector for the same reason (the Fermionic Quantum
+Emulator, Rubin et al., arXiv:2104.13944, Quantum 5, 568 (2021)); here the
+property is read off the gates of any circuit.
+
+**Detection** (`Plan`). Gates on qubits no later gate has touched, that map
+the current basis state to one basis state (a single nonzero entry in that
+column), prepare the start state classically, phase included; they commute
+with everything before them in the second part, which shares no qubit. The
+rest is grouped as it arrives into blocks of at most two qubits (`Pairs`):
+a pair's block takes later gates on the same pair and one-qubit gates on
+either qubit until a gate couples one of them to a third qubit, and is then
+checked: no entry between local patterns of different weight (above
+1e-12). Pairs matter because `RXX` and `RYY` each change the number and only
+their product keeps it; wider blocks could swallow half of the next pair's
+ladder. The checked blocks are then fused to `max_fused_qubits` (4), which
+keeps the property. `Backend::Auto` also refuses at once any one-qubit gate
+that mixes 0 and 1 after the preparations, so a typical circuit that is not
+for this backend is refused at its first such gate, before any product
+(`benchmarks/compare_auto_builds.py` times `auto` before and after); circuits
+that keep the number only through basis changes inside a pair (`H`, `CX`,
+`RZ`, `CX`, `H`) run here only when asked for by name.
+
+**Indexing** (`Sector`). Colexicographic ranks, `rank = Σ_j C(p_j, j+1)`
+over the positions of the ones; a pass walks states in rank order with
+Gosper's step (next integer with the same number of ones), and the rank of
+any other state is one table lookup per byte (`(k+1) × 256` entries per
+byte, indexed by the ones below it). States are `u64`: at most 63 qubits.
+
+**Kernel** (`SectorState::apply`). For a block on `m` qubits, the states that
+agree outside the block and have `w` ones inside form a group the block maps
+to itself, through its `w`-th diagonal sub-block. Each group is handled by
+its member whose local pattern is the smallest of weight `w`: it ranks the
+others, gathers, multiplies and scatters. Members differ only in the bytes
+the block's qubits span, so their ranks are the representative's (known:
+the loop index) plus the difference over those bytes alone. Groups are
+disjoint, so chunks of 2^14 states run on separate threads without locks
+(passes over fewer than four chunks stay on one thread). Sub-blocks equal
+to the identity are skipped. A pass costs several times more per
+amplitude than the state vector's (no SIMD, gathers by rank, one pass per
+block, no cache blocking): the sector wins by having fewer amplitudes, and
+at half filling (5-6.5× fewer) by 1.1-4.1×, not by the full ratio. Sampling draws sorted targets and walks the
+cumulative probabilities once.
+
+**Choice.** `auto` takes the sector when it has at least 8× fewer amplitudes
+than the state vector or the near-Clifford dense state it replaces, and,
+instead of a matrix product state, up to 2^30 amplitudes while 16 bytes each
+fit in 80% of memory (exact where the MPS truncates), unless every
+two-qubit block acts on neighbours `q`, `q + 1`: on such chains the MPS was
+faster (Heisenberg chains of 40 and 48 qubits with 3-4 ones, exact there
+too), on random pairs it was 180-1,400× slower or did not finish in 120 s. Measured in
+`benchmarks/bench_sector.py` (see benchmarks/README.md).
+
+**Correctness** (`tests/sector.rs`): 120 random conserving circuits (random
+conserving unitaries on 2 and 3 qubits, `RXX`·`RYY`, `RZZ`, `SWAP`, `CZ`,
+`CSWAP`, `CP`, `RZ`, `T`, preparations before and after other gates) at
+fusion widths 1, 2 and 4 against the reference state amplitude by amplitude
+(1e-10, phase included); sampled distributions of random measured subsets
+within 5σ over 200,000 shots, and repeatable by seed; refusal of `H`, `RX`, a
+lone `RXX`, `CX` and an `X` on a qubit already mixed; ranks against the
+enumerated states and at 63 qubits. Two mutations (preparations accepted on
+touched qubits; groups of weight 1 skipped) each fail 3-4 of the 6 tests.
+
+## 14. Not done yet
 
 - **Calibration.** Fusion width (4) and region size (2^14 blocks) are fixed
   defaults chosen from the measurements above. A per-machine calibration
