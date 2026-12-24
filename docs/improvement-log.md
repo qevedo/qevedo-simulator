@@ -74,6 +74,10 @@ several times the state vector's per amplitude, so at half filling the
 gain is 1.1-4.1×, not the amplitude ratio. Exchange decomposed into
 one-qubit basis changes and CX ladders is not recognised.
 
+**Shipped.** 0.1.31 reached PyPI from the Release run's first attempt,
+with its tag and GitHub release; qevedo.com (home, benchmarks, methods)
+showed the change within 5 minutes of the push.
+
 **Next.** Lower the 8× threshold to about 5 after a sweep; profile and
 speed up the kernel (an exchange-only kernel, SIMD); expectation values
 in the sector; parity and spin sectors; decomposed exchange.
