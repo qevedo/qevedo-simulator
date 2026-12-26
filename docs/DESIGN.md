@@ -1280,32 +1280,46 @@ byte, indexed by the ones below it). States are `u64`: at most 63 qubits.
 
 **Kernel** (`SectorState::apply`). For a block on `m` qubits, the states that
 agree outside the block and have `w` ones inside form a group the block maps
-to itself, through its `w`-th diagonal sub-block. Each group is handled by
-its member whose local pattern is the smallest of weight `w`: it ranks the
-others, gathers, multiplies and scatters. Members differ only in the bytes
-the block's qubits span, so their ranks are the representative's (known:
-the loop index) plus the difference over those bytes alone. Groups are
-disjoint, so chunks of 2^14 states run on separate threads without locks
-(passes over fewer than four chunks stay on one thread). Sub-blocks equal
-to the identity are skipped. A pass costs several times more per
-amplitude than the state vector's (no SIMD, gathers by rank, one pass per
-block, no cache blocking): the sector wins by having fewer amplitudes, and
-at half filling (5-6.5× fewer) by 1.1-4.1×, not by the full ratio. Sampling draws sorted targets and walks the
+to itself, through its `w`-th diagonal sub-block. Since 0.1.32 a pass visits
+the groups directly: for each weight whose sub-block is not the identity it
+walks the settings of the other `n - m` qubits with `k - w` ones (Gosper's
+step on `n - m` bits; `Block::expand` inserts a zero at each of the block's
+qubits), ranks the first member in full and the others from it (members
+differ only in the bytes the block's qubits span, so their ranks are the
+first one's plus the difference over those bytes alone), gathers, multiplies
+and scatters. Classes of 1, 2, 3, 4 and 6 states (blocks of up to four
+qubits) have a fixed-size product the compiler unrolls (`Walk::run::<S>`).
+The patterns with no 1 and with every 1 are one-state classes, multiplied by
+a phase; `Block::new` divides the phase of the larger one (`C(n-m, k)`
+against `C(n-m, k-m)` states) out of the block and puts it on the starting
+amplitude (an exact global phase), so those states are not visited. 0.1.31
+walked all `C(n, k)` states each pass and computed every state's local
+pattern: at 20 qubits with 10 ones that was 260 instructions per state and
+pass (callgrind), and `Block::local` with the walk about a third of it; the
+direct walk is about 180, and 1.8-4.8× faster at 3-4 ones in 32-48 qubits,
+1.4-1.6× at half filling. Groups are disjoint, so tasks of about 2^14
+states run on separate threads without locks (passes over fewer than 2^16
+states stay on one thread). A pass still costs more per amplitude than the
+state vector's (no SIMD, gathers by rank, one pass per block, no cache
+blocking): the sector wins by having fewer amplitudes, at half filling
+(4.1-6.5× fewer) by 1.25-10×. Sampling draws sorted targets and walks the
 cumulative probabilities once.
 
-**Choice.** `auto` takes the sector when it has at least 8× fewer amplitudes
-than the state vector or the near-Clifford dense state it replaces, and,
+**Choice.** `auto` takes the sector when it has at least 4× fewer amplitudes
+than the state vector or the near-Clifford dense state it replaces (8× until
+0.1.32; every half-filled case of 10-26 qubits won at 1 and 4 threads), and,
 instead of a matrix product state, up to 2^30 amplitudes while 16 bytes each
 fit in 80% of memory (exact where the MPS truncates), unless every
 two-qubit block acts on neighbours `q`, `q + 1`: on such chains the MPS was
-faster (Heisenberg chains of 40 and 48 qubits with 3-4 ones, exact there
-too), on random pairs it was 180-1,400× slower or did not finish in 120 s. Measured in
-`benchmarks/bench_sector.py` (see benchmarks/README.md).
+faster once the sector passed about 100,000 amplitudes (2.0-8.7× at 48
+qubits with 4 ones and 40 with 6; the sector won 1.3-1.9× at 40 with 4 and
+48 with 3), on random pairs it was 270-3,800× slower or did not finish in
+120 s. Measured in `benchmarks/bench_sector.py` (see benchmarks/README.md).
 
 **Correctness** (`tests/sector.rs`): 120 random conserving circuits (random
 conserving unitaries on 2 and 3 qubits, `RXX`·`RYY`, `RZZ`, `SWAP`, `CZ`,
 `CSWAP`, `CP`, `RZ`, `T`, preparations before and after other gates) at
-fusion widths 1, 2 and 4 against the reference state amplitude by amplitude
+fusion widths 1, 2, 4 and 6 against the reference state amplitude by amplitude
 (1e-10, phase included); sampled distributions of random measured subsets
 within 5σ over 200,000 shots, and repeatable by seed; refusal of `H`, `RX`, a
 lone `RXX`, `CX` and an `X` on a qubit already mixed; ranks against the

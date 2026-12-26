@@ -39,11 +39,17 @@
 //! **Applying a block.** A block on `m` qubits mixes, for each setting of
 //! the other qubits, only local patterns of equal weight `w`: the `C(m, w)`
 //! states that agree outside the block and have `w` ones inside form a
-//! group the block maps to itself. Each group is handled once, by the state
-//! whose local pattern is the smallest of its weight, which gathers the
-//! group's amplitudes by rank, multiplies them by the block's `w`-th
-//! diagonal sub-block and writes them back. Groups are disjoint, so chunks
-//! of the sector run on separate threads with no locks.
+//! group the block maps to itself. A pass visits the groups directly: for
+//! each weight whose sub-block is not the identity, it walks the settings
+//! of the other `n - m` qubits with `k - w` ones (Gosper's step on `n - m`
+//! bits, a zero bit inserted at each of the block's qubits), ranks the
+//! group's members, gathers their amplitudes, multiplies them by the
+//! block's `w`-th diagonal sub-block and writes them back. The patterns
+//! with no 1 and with every 1 are groups of one state, multiplied by a
+//! phase; the phase of the larger of the two is divided out of the block
+//! as a global phase, so its states (77% of the sector at 3 ones in 48
+//! qubits, for a block of four) are not visited at all. Groups are
+//! disjoint, so chunks of them run on separate threads with no locks.
 //!
 //! **Sampling.** Shots are drawn as sorted targets in `[0, total)` and read
 //! off in one walk over the cumulative probabilities, as the state vector
@@ -88,6 +94,24 @@ fn binomial(a: usize, b: usize) -> u64 {
 /// The number of basis states of `n` qubits with `k` ones, `C(n, k)`.
 pub fn dimension(n: usize, k: usize) -> u64 {
     binomial(n, k)
+}
+
+/// The `rank`-th basis state of `n` qubits with `k` ones in increasing
+/// order (`rank < C(n, k)`).
+fn unrank(n: usize, k: usize, rank: u64) -> u64 {
+    let mut rest = rank;
+    let mut x = 0u64;
+    // The highest one first: the largest p with C(p, j) <= rest.
+    let mut p = n;
+    for j in (1..=k).rev() {
+        p -= 1;
+        while binomial(p, j) > rest {
+            p -= 1;
+        }
+        x |= 1 << p;
+        rest -= binomial(p, j);
+    }
+    x
 }
 
 /// The basis states of `n` qubits with `k` ones, ranked in increasing
@@ -192,19 +216,7 @@ impl Sector {
     /// The basis state at position `rank`.
     pub fn unrank(&self, rank: usize) -> u64 {
         debug_assert!(rank < self.dim);
-        let mut rest = rank as u64;
-        let mut x = 0u64;
-        // The highest one first: the largest p with C(p, j) <= rest.
-        let mut p = self.n;
-        for j in (1..=self.k).rev() {
-            p -= 1;
-            while binomial(p, j) > rest {
-                p -= 1;
-            }
-            x |= 1 << p;
-            rest -= binomial(p, j);
-        }
-        x
+        unrank(self.n, self.k, rank as u64)
     }
 
     /// The basis state after `x` in increasing order (Gosper's hack), for
@@ -225,8 +237,10 @@ struct Block {
     /// `deposit[p]`: local pattern `p` (bit j = `qubits[j]`) as bits of a
     /// basis state.
     deposit: Vec<u64>,
-    mask: u64,
     qubits: Vec<usize>,
+    /// The block's qubits in increasing order, where [`Block::expand`]
+    /// opens a gap.
+    sorted: Vec<usize>,
     /// For each weight `w`, the patterns of that weight in increasing order
     /// and the sub-block between them (row-major), or `None` if it is the
     /// identity exactly.
@@ -234,8 +248,19 @@ struct Block {
 }
 
 impl Block {
-    /// The block for `matrix` on `qubits`, if it conserves the number.
-    fn new(qubits: Vec<usize>, matrix: &Matrix) -> Option<Block> {
+    /// The block for `matrix` on `qubits`, if it conserves the number, in a
+    /// sector of `k` ones in `n` qubits, and the global phase taken out of
+    /// it.
+    ///
+    /// The patterns with no 1 and with every 1 are classes of one state
+    /// each, so the block multiplies their groups by a phase. Most passes
+    /// would then touch every amplitude of the sector just for that phase:
+    /// at 3 ones in 48 qubits, 77% of the states have no 1 on a given
+    /// block of four. So the phase of whichever of the two classes has more
+    /// states is divided out of the whole block (an exact global phase,
+    /// returned for the caller to keep) and that class becomes the identity,
+    /// which no pass visits.
+    fn new(qubits: Vec<usize>, matrix: &Matrix, n: usize, k: usize) -> Option<(Block, C64)> {
         if !conserves(&qubits, matrix) {
             return None;
         }
@@ -249,39 +274,60 @@ impl Block {
                     .sum()
             })
             .collect();
+        // States outside the block's qubits that complete each one-state
+        // class: C(n - m, k) for no 1 here, C(n - m, k - m) for all 1s.
+        let empty = binomial(n - m, k);
+        let full = if k >= m { binomial(n - m, k - m) } else { 0 };
+        let (one, pattern) = if empty >= full { (0, 0) } else { (m, size - 1) };
+        let mut phase = matrix[(pattern, pattern)];
+        // A conserving unitary has a phase there; anything else (a
+        // non-unitary `Gate::Unitary`) is left as it is.
+        if (phase.norm() - 1.0).abs() > 1e-9 {
+            phase = C64::new(1.0, 0.0);
+        }
+        let scale = C64::new(1.0, 0.0) / phase;
         let classes = (0..=m)
             .map(|w| {
+                if w == one {
+                    return None;
+                }
                 let patterns: Vec<usize> =
                     (0..size).filter(|p| p.count_ones() as usize == w).collect();
                 let entries: Vec<C64> = patterns
                     .iter()
-                    .flat_map(|&r| patterns.iter().map(move |&c| matrix[(r, c)]))
+                    .flat_map(|&r| patterns.iter().map(move |&c| matrix[(r, c)] * scale))
                     .collect();
-                let identity = patterns.iter().enumerate().all(|(i, &r)| {
-                    patterns
-                        .iter()
-                        .enumerate()
-                        .all(|(j, &c)| matrix[(r, c)] == C64::new((i == j) as u8 as f64, 0.0))
+                let identity = entries.iter().enumerate().all(|(e, &v)| {
+                    let d = patterns.len();
+                    v == C64::new((e / d == e % d) as u8 as f64, 0.0)
                 });
                 (!identity).then_some((patterns, entries))
             })
             .collect();
-        Some(Block {
-            mask: deposit[size - 1],
-            deposit,
-            qubits,
-            classes,
-        })
+        let mut sorted = qubits.clone();
+        sorted.sort_unstable();
+        Some((
+            Block {
+                deposit,
+                qubits,
+                sorted,
+                classes,
+            },
+            phase,
+        ))
     }
 
-    /// The local pattern of basis state `x`.
+    /// The basis state whose bits outside the block's qubits are those of
+    /// `c` in order, with 0 on the block's qubits: a zero bit inserted at
+    /// each of the block's positions, lowest first.
     #[inline]
-    fn local(&self, x: u64) -> usize {
-        self.qubits
-            .iter()
-            .enumerate()
-            .map(|(j, &q)| ((x >> q & 1) as usize) << j)
-            .sum()
+    fn expand(&self, c: u64) -> u64 {
+        let mut x = c;
+        for &q in &self.sorted {
+            let low = (1u64 << q) - 1;
+            x = (x & low) | ((x & !low) << 1);
+        }
+        x
     }
 }
 
@@ -374,13 +420,16 @@ impl Plan {
         }
         // The pair blocks all keep the number, so their products do too:
         // fuse them as wide as asked, for fewer passes.
-        let blocks = fuse(&pairs, max_fused.max(2))
-            .iter()
-            .map(|op| {
-                let (qubits, matrix) = op.full();
-                Block::new(qubits, &matrix)
-            })
-            .collect::<Option<Vec<Block>>>()?;
+        let k = start.count_ones() as usize;
+        let mut blocks = Vec::new();
+        for op in fuse(&pairs, max_fused.max(2)) {
+            let (qubits, matrix) = op.full();
+            let (block, factor) = Block::new(qubits, &matrix, n, k)?;
+            // A global phase commutes with everything: it goes on the
+            // starting amplitude.
+            phase *= factor;
+            blocks.push(block);
+        }
         Some(Plan {
             num_qubits: n,
             start,
@@ -638,6 +687,95 @@ const CHUNK: usize = 1 << 14;
 /// Passes over fewer chunks than this run on the calling thread.
 const SERIAL_CHUNKS: usize = 4;
 
+/// One weight class of a block, applied to a range of its groups.
+struct Walk<'a> {
+    sector: &'a Sector,
+    block: &'a Block,
+    patterns: &'a [usize],
+    entries: &'a [C64],
+    /// Ones outside the block's qubits.
+    ones: usize,
+    /// The bytes the block's qubits span (see `Sector::span`).
+    lo: usize,
+    hi: usize,
+    amplitudes: Shared,
+}
+
+impl Walk<'_> {
+    /// The ranks of the members of the group whose bits outside the block
+    /// are `c` (compressed, see [`Block::expand`]), in pattern order.
+    #[inline]
+    fn ranks(&self, c: u64, ranks: &mut [usize]) {
+        let rest = self.block.expand(c);
+        let x = rest | self.block.deposit[self.patterns[0]];
+        ranks[0] = self.sector.rank(x);
+        // Members differ from `x` on the block's qubits only, with as many
+        // ones there: their ranks share every byte outside the span.
+        let common = (ranks[0] as u64).wrapping_sub(self.sector.span(x, self.lo, self.hi));
+        for (r, &p) in ranks[1..].iter_mut().zip(&self.patterns[1..]) {
+            let member = rest | self.block.deposit[p];
+            *r = common.wrapping_add(self.sector.span(member, self.lo, self.hi)) as usize;
+            debug_assert_eq!(*r, self.sector.rank(member));
+        }
+    }
+
+    /// Groups `first..end` of a class of `S` states.
+    fn run<const S: usize>(&self, first: u64, end: u64) {
+        debug_assert_eq!(self.patterns.len(), S);
+        let amplitudes = self.amplitudes.get();
+        let entries: &[C64] = &self.entries[..S * S];
+        let mut ranks = [0usize; S];
+        let mut c = unrank(self.sector.n - self.block.qubits.len(), self.ones, first);
+        for g in first..end {
+            self.ranks(c, &mut ranks);
+            // SAFETY: the ranks are this group's alone (module notes).
+            unsafe {
+                let input: [C64; S] = std::array::from_fn(|j| *amplitudes.add(ranks[j]));
+                for (row, &r) in ranks.iter().enumerate() {
+                    let mut acc = C64::new(0.0, 0.0);
+                    for (j, v) in input.iter().enumerate() {
+                        acc += entries[row * S + j] * v;
+                    }
+                    *amplitudes.add(r) = acc;
+                }
+            }
+            if g + 1 < end {
+                c = Sector::next(c);
+            }
+        }
+    }
+
+    /// [`Walk::run`] for any class size (blocks fused wider than four
+    /// qubits).
+    fn run_any(&self, first: u64, end: u64) {
+        let amplitudes = self.amplitudes.get();
+        let size = self.patterns.len();
+        let mut ranks = vec![0usize; size];
+        let mut input = vec![C64::new(0.0, 0.0); size];
+        let mut c = unrank(self.sector.n - self.block.qubits.len(), self.ones, first);
+        for g in first..end {
+            self.ranks(c, &mut ranks);
+            // SAFETY: the ranks are this group's alone (module notes).
+            unsafe {
+                for (v, &r) in input.iter_mut().zip(&ranks) {
+                    *v = *amplitudes.add(r);
+                }
+                for (row, &r) in ranks.iter().enumerate() {
+                    let line = &self.entries[row * size..(row + 1) * size];
+                    let mut acc = C64::new(0.0, 0.0);
+                    for (a, b) in line.iter().zip(&input) {
+                        acc += a * b;
+                    }
+                    *amplitudes.add(r) = acc;
+                }
+            }
+            if g + 1 < end {
+                c = Sector::next(c);
+            }
+        }
+    }
+}
+
 impl SectorState {
     pub fn sector(&self) -> &Sector {
         &self.sector
@@ -676,78 +814,75 @@ impl SectorState {
         }
     }
 
+    /// Apply `block`: every group it mixes, visited directly.
+    ///
+    /// The groups of weight `w` are the settings of the other `n - m`
+    /// qubits with `k - w` ones, walked in increasing order (Gosper's step
+    /// on `n - m` bits) and spread onto the full positions by
+    /// [`Block::expand`]. Classes the block leaves alone (the one-state
+    /// class whose phase [`Block::new`] took out, and any identity) are
+    /// never visited, so neither are their states: an earlier kernel walked
+    /// all `C(n, k)` states each pass and found each state's pattern on the
+    /// block, which cost more than the arithmetic (callgrind, 2026-12-26).
     fn apply(&mut self, block: &Block) {
         let sector = &self.sector;
-        let dim = sector.dim;
+        let (n, k) = (sector.n, sector.k);
+        let m = block.qubits.len();
         let shared = Shared(self.amplitudes.as_mut_ptr());
-        let largest = block
-            .classes
-            .iter()
-            .flatten()
-            .map(|(p, _)| p.len())
-            .max()
-            .unwrap_or(0);
-        if largest == 0 {
+        // Tasks of about `CHUNK` states: (weight, first group, end).
+        let mut tasks = Vec::new();
+        let mut states = 0u64;
+        for (w, class) in block.classes.iter().enumerate() {
+            let Some((patterns, _)) = class else {
+                continue;
+            };
+            if w > k || k - w > n - m {
+                continue;
+            }
+            let groups = binomial(n - m, k - w);
+            states += groups * patterns.len() as u64;
+            let per = (CHUNK / patterns.len()).max(1) as u64;
+            let mut first = 0;
+            while first < groups {
+                tasks.push((w, first, (first + per).min(groups)));
+                first += per;
+            }
+        }
+        if tasks.is_empty() {
             return;
         }
-        // The pattern that represents each weight's groups (usize::MAX for
-        // classes left alone).
-        let representative: Vec<usize> = block
-            .classes
-            .iter()
-            .map(|class| class.as_ref().map_or(usize::MAX, |(p, _)| p[0]))
-            .collect();
         // The bytes the block's qubits span (see `Sector::span`).
-        let lo = block.qubits.iter().min().expect("a qubit") / 8;
-        let hi = block.qubits.iter().max().expect("a qubit") / 8;
-        let work = |chunk: usize| {
-            let amplitudes = shared.get();
-            let begin = chunk * CHUNK;
-            let end = (begin + CHUNK).min(dim);
-            let mut ranks = vec![0usize; largest];
-            let mut input = vec![C64::new(0.0, 0.0); largest];
-            let mut x = sector.unrank(begin);
-            for i in begin..end {
-                let local = block.local(x);
-                let w = local.count_ones() as usize;
-                if representative[w] == local {
-                    let (patterns, entries) = block.classes[w].as_ref().expect("represented");
-                    let size = patterns.len();
-                    let rest = x & !block.mask;
-                    let common = (i as u64).wrapping_sub(sector.span(x, lo, hi));
-                    ranks[0] = i;
-                    for (r, &p) in ranks[1..size].iter_mut().zip(&patterns[1..]) {
-                        let member = rest | block.deposit[p];
-                        *r = common.wrapping_add(sector.span(member, lo, hi)) as usize;
-                        debug_assert_eq!(*r, sector.rank(member));
-                    }
-                    // SAFETY: the ranks are this group's alone (module notes).
-                    unsafe {
-                        for j in 0..size {
-                            input[j] = *amplitudes.add(ranks[j]);
-                        }
-                        for (row, &r) in ranks[..size].iter().enumerate() {
-                            let line = &entries[row * size..(row + 1) * size];
-                            let mut acc = C64::new(0.0, 0.0);
-                            for (a, b) in line.iter().zip(&input[..size]) {
-                                acc += a * b;
-                            }
-                            *amplitudes.add(r) = acc;
-                        }
-                    }
-                }
-                if i + 1 < end {
-                    x = Sector::next(x);
-                }
+        let lo = block.sorted[0] / 8;
+        let hi = block.sorted[m - 1] / 8;
+        let work = |&(w, first, end): &(usize, u64, u64)| {
+            let (patterns, entries) = block.classes[w].as_ref().expect("a class");
+            let walk = Walk {
+                sector,
+                block,
+                patterns,
+                entries,
+                ones: k - w,
+                lo,
+                hi,
+                amplitudes: shared,
+            };
+            // Sizes with a fixed length unroll the product: the classes
+            // of blocks of up to four qubits have 1, 2, 3, 4 or 6 states.
+            match patterns.len() {
+                1 => walk.run::<1>(first, end),
+                2 => walk.run::<2>(first, end),
+                3 => walk.run::<3>(first, end),
+                4 => walk.run::<4>(first, end),
+                6 => walk.run::<6>(first, end),
+                _ => walk.run_any(first, end),
             }
         };
-        let chunks = dim.div_ceil(CHUNK);
-        // Small sectors in one thread: a pass over 2^16 states takes
-        // about as long as handing chunks to the pool.
-        if chunks < SERIAL_CHUNKS {
-            (0..chunks).for_each(work);
+        // Small passes in one thread: a pass over 2^16 states takes about
+        // as long as handing chunks to the pool.
+        if states < (SERIAL_CHUNKS * CHUNK) as u64 {
+            tasks.iter().for_each(work);
         } else {
-            (0..chunks).into_par_iter().for_each(work);
+            tasks.par_iter().for_each(work);
         }
     }
 

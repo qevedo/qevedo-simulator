@@ -154,9 +154,12 @@ def test_number_sector_is_chosen_where_it_is_small():
     assert result.backend == "number_sector"
     assert sum(result.counts.values()) == 500
     assert all(key.count("1") == 3 for key in result.counts)
-    half = hopping(12, 6, 4, rng)  # 924 of 4,096: the state vector is as fast
+    half = hopping(12, 6, 4, rng)  # 924 of 4,096 (4.4x): the sector since 0.1.32
     half.measure_all()
-    assert choose_backend(half) == "statevector"
+    assert choose_backend(half) == "number_sector"
+    small = hopping(8, 4, 4, rng)  # 70 of 256 (3.7x): below the 4x threshold
+    small.measure_all()
+    assert choose_backend(small) == "statevector"
     broken = hopping(36, 3, 2, rng).h(0)
     broken.measure_all()
     assert choose_backend(broken) == "mps"

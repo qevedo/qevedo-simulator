@@ -301,12 +301,16 @@ pub(crate) fn bitstring(clbits: &[bool]) -> String {
 const MAX_ACTIVE_QUBITS: usize = 28;
 
 /// `Backend::Auto` runs a circuit on its number sector when the sector has
-/// at most this many times fewer amplitudes than the state the other
+/// at least this many times fewer amplitudes than the state the other
 /// backend would hold: a pass over the sector costs more per amplitude
 /// (ranks looked up for every group, one pass per fused block, no cache
-/// blocking) than the state vector's AVX2 passes. Measured in
-/// `benchmarks/bench_sector.py` (`results/sector.csv`).
-const SECTOR_ADVANTAGE: f64 = 8.0;
+/// blocking) than the state vector's AVX2 passes. Since the sector's kernel
+/// visits its groups directly (0.1.32), it won every half-filled case of
+/// 10 to 24 qubits against the state vector on 1 and 4 threads, the
+/// closest at 4.06x (10 qubits, 5 ones: 1.4-1.9x faster) and 4.4x (12
+/// qubits: 1.2-2.4x); with the earlier kernel the threshold was 8.
+/// Measured in `benchmarks/bench_sector.py` (`results/sector.csv`).
+const SECTOR_ADVANTAGE: f64 = 4.0;
 
 /// `Backend::Auto` runs a circuit on its number sector instead of a matrix
 /// product state up to this many amplitudes (16 GiB).

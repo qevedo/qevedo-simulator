@@ -94,9 +94,14 @@ else:
 """
 
 CASES = [
+    ("hopping", 10, 5),
+    ("hopping", 12, 6),
+    ("hopping", 14, 7),
     ("hopping", 16, 8),
+    ("hopping", 18, 9),
     ("hopping", 20, 4),
     ("hopping", 20, 10),
+    ("hopping", 22, 11),
     ("hopping", 24, 3),
     ("hopping", 24, 6),
     ("hopping", 24, 12),
@@ -104,11 +109,19 @@ CASES = [
     ("hopping", 32, 4),
     ("hopping", 40, 4),
     ("hopping", 48, 3),
+    ("heisenberg", 10, 5),
+    ("heisenberg", 12, 6),
+    ("heisenberg", 14, 7),
+    ("heisenberg", 16, 8),
+    ("heisenberg", 18, 9),
     ("heisenberg", 20, 10),
+    ("heisenberg", 22, 11),
     ("heisenberg", 24, 4),
     ("heisenberg", 24, 12),
     ("heisenberg", 40, 4),
     ("heisenberg", 48, 3),
+    ("heisenberg", 48, 4),
+    ("heisenberg", 40, 6),
 ]
 
 

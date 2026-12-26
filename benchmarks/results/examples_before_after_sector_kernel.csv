@@ -1,0 +1,8 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+sector hopping 20 10,9,0.0406,0.028,0.690,0.643
+sector hopping 24 12,9,0.5354,0.3761,0.702,0.702
+sector hopping 32 4,9,0.0331,0.0111,0.335,0.349
+sector hopping 40 4,9,0.0537,0.0328,0.611,0.542
+sector hopping 48 3,9,0.0256,0.0055,0.215,0.210
+sector chain 24 12,9,0.7904,0.5379,0.681,0.684
+sector chain 48 3,9,0.0351,0.0074,0.211,0.211

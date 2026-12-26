@@ -165,7 +165,7 @@ fn states_match_the_dense_reference_amplitude_by_amplitude() {
         let n = 2 + seed % 9;
         let particles = rng.random_range(0..=n);
         let circuit = random_conserving_circuit(&mut rng, n, particles, 10 + seed % 30);
-        for max_fused in [1, 2, 4] {
+        for max_fused in [1, 2, 4, 6] {
             let plan = Plan::new(n, ops(&circuit), max_fused, u64::MAX)
                 .unwrap_or_else(|| panic!("seed {seed}: not taken"));
             assert_eq!(plan.ones(), particles, "seed {seed}");
@@ -365,9 +365,17 @@ fn auto_takes_small_sectors_only() {
         qvd::choose_backend::<f32>(&chain, &auto),
         Backend::NumberSector
     );
-    // Half filling at 16 qubits (12,870 of 65,536 amplitudes) stays on the
-    // state vector, as do circuits that change the number.
+    // Half filling at 16 qubits (12,870 of 65,536 amplitudes, 5.1x fewer)
+    // takes the sector since 0.1.32 (threshold 4x); at 8 qubits (70 of 256,
+    // 3.7x) it stays on the state vector, as do circuits that change the
+    // number.
     let mut circuit = hopping(16, 8, 6, &mut rng);
+    circuit.measure_all();
+    assert_eq!(
+        qvd::choose_backend::<f32>(&circuit, &auto),
+        Backend::NumberSector
+    );
+    let mut circuit = hopping(8, 4, 6, &mut rng);
     circuit.measure_all();
     assert_eq!(
         qvd::choose_backend::<f32>(&circuit, &auto),

@@ -554,7 +554,7 @@ pub fn gradient(
                         "observable acts on qubit {q} of a {n}-qubit circuit"
                     ));
                 }
-                if !matches!(letter, 'X' | 'Y' | 'Z') {
+                if !matches!(letter, 'X'..='Z') {
                     return Err(format!("unknown Pauli letter {letter:?}"));
                 }
             }

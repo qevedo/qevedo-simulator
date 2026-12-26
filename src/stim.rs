@@ -373,7 +373,7 @@ fn parse_pauli(word: &str) -> Option<(u8, usize, bool)> {
         None => (false, word),
     };
     let pauli = rest.bytes().next()?.to_ascii_uppercase();
-    if !matches!(pauli, b'X' | b'Y' | b'Z') {
+    if !matches!(pauli, b'X'..=b'Z') {
         return None;
     }
     rest[1..].parse().ok().map(|q| (pauli, q, inverted))

@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.30 vs 0.1.31: `_sector`, `_sector_recheck`, `_sector_swapped`, `_sector_aa`; 0.1.28 vs 0.1.29: the file itself, `_recheck`, `_pauliprop` and `_pauliprop_swapped`, with `examples_mps_aa`, `examples_mps_swapped` and `examples_pauliprop_aa`; earlier 0.1.26 vs 0.1.27; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.31 vs 0.1.32: `_sector_kernel`, the sector's passes; 0.1.30 vs 0.1.31: `_sector`, `_sector_recheck`, `_sector_swapped`, `_sector_aa`; 0.1.28 vs 0.1.29: the file itself, `_recheck`, `_pauliprop` and `_pauliprop_swapped`, with `examples_mps_aa`, `examples_mps_swapped` and `examples_pauliprop_aa`; earlier 0.1.26 vs 0.1.27; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -29,7 +29,7 @@ benchmarks/
 │   ├── pauliprop_noise.csv     expectation values with depolarizing noise: Qevedo only, p = 0, 1e-3, 1e-2
 │   ├── lightcone_expectation.csv expectation values on light cones against Pauli propagation alone: Qevedo only
 │   ├── sector.csv              circuits that keep the number of 1s: the number sector against the state vector and the MPS, Qevedo only
-│   ├── auto_before_after.csv   `backend="auto"` on circuits the sector does not take, two builds interleaved (0.1.30 vs 0.1.31)
+│   ├── auto_before_after.csv   `backend="auto"` on circuits the sector does not take, two builds interleaved (0.1.30 vs 0.1.31; `_sector_kernel` and its 21-round `_recheck`: 0.1.31 vs 0.1.32)
 │   └── stabilizer_steps.csv    how each optimisation changed the d=101 time
 ├── charts/                     SVGs drawn from results/ by plot.py
 ├── compare.py                  times Qiskit Aer and qsim on a QASM file
@@ -623,7 +623,7 @@ threads, 2.9× on one; the value moves 4.8e-5, both truncated).
 
 ## Circuits that keep the number of 1s
 
-`bench_sector.py` (`sector.csv`, 0.1.31) runs circuits that never change
+`bench_sector.py` (`sector.csv`, 0.1.32) runs circuits that never change
 the number of 1s on the number sector (`backend="number_sector"`), on the
 state vector (single precision) where it fits and on the MPS (bond
 dimension 256) where it does not, 1,000 shots, on 4 threads and on 1:
@@ -634,24 +634,42 @@ call runs in a fresh process after one warm-up call, 5 rounds with the
 backends interleaved, median, minimum and maximum; runs over 120 s are
 stopped and say so. Every sector sample had exactly `k` ones; up to 20
 qubits, 200,000 sector shots against the exact distribution gave total
-variation distances of 0.05-0.33, at the level of sampling noise for 4,845
+variation distances of 0.01-0.33, at the level of sampling noise for 252
 to 184,756 states (the Rust tests check the distribution at 5σ on smaller
 sectors, and the amplitudes against the reference simulator).
 
-The sector won wherever it had at least 5× fewer amplitudes than the state
-vector: 1.1-4.1× at half filling (16-26 qubits), 7.6-131× at low filling
-on 4 threads (20-24 qubits). Against the MPS on random pairs it took
-0.03-0.12 s where the MPS took 3.4-57 s or did not finish in 120 s; on the
-Heisenberg chains of 40 and 48 qubits the MPS was 1.4-2.3× faster (and
-exact there), so `auto` keeps chains on the MPS. `auto_backend` in the CSV
-is the choice of `choose_backend`; the threshold of 8× fewer amplitudes
-leaves the half-filling rows, where the sector also won, on the state
-vector.
+With 0.1.32's kernel the sector won every half-filled case, 10 to 26
+qubits (4.1-6.5× fewer amplitudes than the state vector): 1.25-10× on 1
+and 4 threads, the least at 10-14 qubits (1.25-1.6× for hopping, runs of
+1-4 ms), and 15-670× at low filling (20-24 qubits). Against the MPS on
+random pairs it took 0.01-0.04 s where the MPS took 2.9-55 s or did not
+finish in 120 s. On the Heisenberg chains the sector was 1.3-1.9× faster
+at 40 qubits with 4 ones and 48 with 3 (17,296 and 91,390 amplitudes),
+but the MPS was 2.0-2.4× faster at 48 qubits with 4 ones (194,580) and
+2.4× (4 threads) to 8.7× (1 thread) at 40 qubits with 6 (3.8 million),
+exact there too; `auto` keeps chains on the MPS. `auto_backend` in the CSV
+is the choice of `choose_backend`: the threshold is now 4× fewer
+amplitudes, so every half-filled row runs on the sector.
+
+How much faster the kernel is (`compare_examples.py --only sector`,
+`examples_before_after_sector_kernel.csv`, `examples/sector.rs`: the
+sector's passes alone, 0.1.31 against 0.1.32 built from source on the same
+machine, 9 interleaved rounds, 4 threads): the median per-round ratio
+new / old was 0.21 at 48 qubits with 3 ones (random pairs and chain),
+0.35 at 32 with 4, 0.54 at 40 with 4, 0.64-0.70 at half filling (20 and
+24 qubits, random pairs and chain).
 
 `compare_auto_builds.py` (`auto_before_after.csv`) runs `backend="auto"`
 on random, QFT, Clifford+T and many-T circuits, and half-filled hopping,
 with 0.1.30 and 0.1.31 interleaved in fresh processes, 7 rounds: the cost
 of asking every circuit whether it keeps the number.
+0.1.31 against 0.1.32 (`auto_before_after_sector_kernel.csv`, both built
+from source): `run` medians 0.91-1.02 on the circuits the sector does not
+take, and `choose_backend` 0.89-1.22 over 7 rounds, the 1.22 (random, 24
+qubits; spread 0.64-1.37) at 0.99 over 21 rounds (`_recheck`). Half-filled
+hopping on 18 qubits now runs on the sector, 0.49× the time; its
+`choose_backend` takes 0.49 ms instead of 0.10 ms, since the plan is now
+built in full instead of stopping at the sector's size.
 
 ## Reproducing
 

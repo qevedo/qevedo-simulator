@@ -7,6 +7,68 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-26 — The number sector visits only the groups a block mixes (0.1.32)
+
+**What.** `SectorState::apply` (`src/sector.rs`) no longer walks all
+`C(n, k)` states of the sector each pass. For each weight `w` whose
+sub-block is not the identity it walks the settings of the other `n - m`
+qubits with `k - w` ones (Gosper's step on `n - m` bits; `Block::expand`
+inserts a zero at each of the block's qubits), ranks the group's members
+and applies the sub-block (`Walk::run::<S>`, a fixed-size product for
+classes of 1, 2, 3, 4 and 6 states; `run_any` for wider blocks).
+`Block::new` divides the phase of the larger one-state class (no 1s, or
+all 1s) out of the block and puts it on the starting amplitude, so those
+states, most of the sector at low filling, are never visited. `auto` now
+takes the sector at 4× fewer amplitudes than the state vector instead of
+8×. Clippy 1.101's new `manual_range_patterns` lint is fixed in
+`src/adjoint.rs` and `src/stim.rs` (same meaning).
+
+**Why.** Next item 2 (a) and (b). callgrind on 20 qubits with 10 ones
+showed 260 instructions per state and pass, about a third of them the
+walk and `Block::local` on states the block does not change; at 3 ones in
+48 qubits 77% of the states have no 1 on a 4-qubit block and only got a
+phase. The research this run (DanceQ, arXiv:2407.14591; ffsim) points at
+cheaper ranks and spin sectors, which are next; the walk was the largest
+measured cost and could be fixed and checked end to end today.
+
+**Measured.** Rust, the sector's passes alone (`examples/sector.rs`,
+`compare_examples.py --only sector`, 0.1.31 against 0.1.32 built from
+source, 9 interleaved rounds, 4 threads,
+`examples_before_after_sector_kernel.csv`): median per-round ratio 0.21 at
+48 qubits with 3 ones (random pairs and chain), 0.35 at 32 with 4, 0.54
+at 40 with 4, 0.64-0.70 at half filling (20 and 24 qubits). One thread,
+scratch runs: 24 q 12 ones 2.23 → 1.45 s, 48 q 3 ones 0.028 → 0.0053 s.
+`bench_sector.py` (`results/sector.csv`, 1,000 shots, 5 rounds, fresh
+processes; new half-filling rows 10-22 qubits and chains 48 q 4 ones, 40
+q 6 ones): every half-filled case of 10-26 qubits beats the state vector
+on 1 and 4 threads, 1.25-10× (1.25-1.6× for 10-14-qubit hopping, runs of
+1-4 ms), hence the 4× threshold; 24 q 12 ones 0.46 s against 1.43 s (one
+thread 1.49 against 5.42); 26 q 13 ones 1.62 against 9.66 s; 48 q 3 ones
+0.016 s against the MPS's 7.0 s. On chains the sector won at 40 q 4 ones
+and 48 q 3 (1.3-1.9×) but lost at 48 q 4 (MPS 2.0-2.1×) and 40 q 6 (2.4×
+on 4 threads, 8.7× on one), so `auto` still leaves chains on the MPS.
+`auto` on circuits the sector does not take
+(`auto_before_after_sector_kernel*.csv`): `run` 0.91-1.02, `choose_backend`
+0.89-1.22 over 7 rounds, the 1.22 rechecked at 0.99 over 21. Half-filled
+hopping on 18 qubits now runs on the sector in 0.49× the time; its
+`choose_backend` costs 0.49 ms instead of 0.10 (the plan is built in
+full). No other Rust example's code path changed (the lint fixes are
+identical patterns).
+
+**Tests.** The amplitude test now also runs at fusion width 6 (classes of
+5, 10 and 20 states: the general kernel). `auto_takes_small_sectors_only` asserted the old 8× rule (16 q half filling on the state vector); it now asserts the sector there and the state vector at 8 q with 4 ones (3.7×), as strict as before; the Python test `test_number_sector_is_chosen_where_it_is_small` likewise (12 q 6 ones now on the sector, 8 q 4 ones on the state vector). Mutations: dropping the
+factored phase fails 1 test; inserting the zero bits highest first fails
+3. All Rust tests and the Python suite (326 passed, 8 skipped) pass.
+
+**Learned.** Profile before tuning arithmetic: the walk, not the
+products, was the cost at low filling. A global phase per block costs
+nothing to keep and saves most of a low-filling pass. The kernel is now
+about one third ranks and one third arithmetic.
+
+**Next.** Cheaper ranks (half tables or updates along Gosper's step),
+SIMD products, a cost model against the MPS on chains, sector expectation
+values, spin and parity sectors.
+
 ## 2026-12-24 — The number-sector backend (0.1.31)
 
 **What.** A sixth backend, `src/sector.rs` (`Backend::NumberSector`,

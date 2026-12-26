@@ -43,6 +43,12 @@ def cases(stim_dir):
         ("stabilizer d51 noise 0.001", ["stabilizer", "surface", "51", "51", "10000", "--noise", "0.001"], r": (\S+) s \("),
         ("stim detectors d21 (sample)", ["stabilizer", "detectors", os.path.join(stim_dir, "d21.stim"), "10000"], r"sample (\S+) s"),
         ("stim detectors d51 (sample)", ["stabilizer", "detectors", os.path.join(stim_dir, "d51.stim"), "10000"], r"sample (\S+) s"),
+    ] + [
+        # The number sector's passes (`examples/sector.rs`, median of 3).
+        (f"sector {name}", ["sector", "3", str(case)], r"median=(\S+)s")
+        for case, name in enumerate(
+            ["hopping 20 10", "hopping 24 12", "hopping 32 4", "hopping 40 4", "hopping 48 3", "chain 24 12", "chain 48 3"]
+        )
     ]
 
 
