@@ -65,6 +65,10 @@ products, was the cost at low filling. A global phase per block costs
 nothing to keep and saves most of a low-filling pass. The kernel is now
 about one third ranks and one third arithmetic.
 
+**Shipped.** 0.1.32 reached PyPI from the Release run's first attempt,
+with its tag and GitHub release; qevedo.com (benchmarks, methods) showed
+the change within 3 minutes of the push.
+
 **Next.** Cheaper ranks (half tables or updates along Gosper's step),
 SIMD products, a cost model against the MPS on chains, sector expectation
 values, spin and parity sectors.
