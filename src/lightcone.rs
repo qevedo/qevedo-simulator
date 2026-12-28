@@ -52,6 +52,7 @@ use crate::matrix::{C64, Matrix};
 use crate::nearclifford::{Step, decompose};
 use crate::pauliprop::{self, Expectation, Observable, PropagationOptions};
 use crate::reference;
+use crate::sector;
 
 /// Pauli letter sets, one bit per letter.
 const X: u8 = 1;
@@ -388,6 +389,70 @@ pub fn cone(circuit: &Circuit, observable: &Observable) -> Result<Cone, String> 
     })
 }
 
+/// The value on the number sector ([`crate::sector`]), when the cone's
+/// circuit (or else the whole circuit) keeps the number of 1s and its
+/// sector is small enough: `(value, amplitudes)`.
+///
+/// A circuit of exchange and phases from a basis state (hopping,
+/// Heisenberg and Fermi-Hubbard evolution, Givens-rotation ansatzes) keeps
+/// its state on the `C(n, k)` basis states with its `k` ones, and every
+/// term of the observable is then read off that one state, exactly.
+/// Light cones of such circuits grow by a qubit per layer and soon span
+/// the circuit. The sector is taken when its amplitudes fit within a state
+/// vector of `limit` qubits (the memory `max_cone_qubits` allows) and the
+/// cone does not fit there, or when it is at least
+/// `SECTOR_ADVANTAGE` times smaller than the cone's state vector, the
+/// rule `Backend::Auto` uses for sampling. Small and Clifford cones are
+/// left to the routes below.
+///
+/// The check is the full one, not `Backend::Auto`'s quick refusal at the
+/// first one-qubit gate that mixes 0 and 1: the Qiskit estimator converts
+/// circuits for Pauli propagation, which writes `RYY` as `SXdg`, `CX`,
+/// `RZ`, `CX`, `SX` on the pair, and those conserve the number only as a
+/// block. The check stops at the first block that changes the number, and
+/// costs little next to the cone this replaces.
+fn sector_value(
+    circuit: &Circuit,
+    whole: &Cone,
+    observable: &Observable,
+    limit: usize,
+    fits: bool,
+) -> Option<(f64, usize)> {
+    let width = whole.qubits.len();
+    if whole.rotations == 0 || width <= SMALL_CONE_QUBITS {
+        return None;
+    }
+    let largest = if fits {
+        ((width as f64).exp2() / crate::simulator::SECTOR_ADVANTAGE) as u64
+    } else {
+        1u64 << limit
+    };
+    if largest == 0 {
+        return None;
+    }
+    // The cone's circuit first: fewer qubits, so a smaller sector. Gates
+    // the cone dropped can leave it changing the number where the whole
+    // circuit does not (an RXX kept without its RYY), so then the whole
+    // circuit, on the observable as given.
+    let fused = crate::simulator::Options::default().max_fused_qubits;
+    if let Some(plan) = sector::Plan::for_circuit(&whole.circuit, fused, largest, false) {
+        let state = plan.simulate();
+        return Some((
+            state.expectation(&whole.observable(observable)),
+            state.amplitudes().len(),
+        ));
+    }
+    let reduced =
+        width < circuit.num_qubits || whole.circuit.instructions.len() < circuit.instructions.len();
+    if reduced {
+        if let Some(plan) = sector::Plan::for_circuit(circuit, fused, largest, false) {
+            let state = plan.simulate();
+            return Some((state.expectation(observable), state.amplitudes().len()));
+        }
+    }
+    None
+}
+
 /// `<0|U† O U|0>` with each part of the observable on its light cone: on a
 /// double-precision state vector where the cone has at most
 /// `max_cone_qubits` qubits (capped at [`MAX_STATE_VECTOR_QUBITS`]) and a
@@ -401,6 +466,10 @@ pub fn cone(circuit: &Circuit, observable: &Observable) -> Result<Cone, String> 
 /// `max_cone_qubits` qubits over the whole circuit. The result's `cone_terms` and
 /// `cone_qubits` say how many terms took the state vector and the widest
 /// cone it ran; the propagation fields describe the rest.
+///
+/// Circuits that keep the number of 1s are first offered to the number
+/// sector (`sector_value`); the result's `sector_states` says when one
+/// was used, and then every term is exact.
 pub fn expectation(
     circuit: &Circuit,
     observable: &Observable,
@@ -438,6 +507,12 @@ pub fn expectation(
 
     let whole = cone(circuit, observable)?;
     let mut result = Expectation::default();
+    if let Some((value, states)) = sector_value(circuit, &whole, observable, limit, fits(&whole)) {
+        result.value = value;
+        result.sector_states = states;
+        result.seconds = start.elapsed().as_secs_f64();
+        return Ok(result);
+    }
     let mut rest: Observable = Vec::new();
     if fits(&whole) {
         result.value = on_state_vector(&whole, observable)?;

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 use common::max_distance;
 use qvd::fusion::Op;
+use qvd::lightcone::expectation;
+use qvd::pauliprop::{Observable, PropagationOptions};
 use qvd::sector::{Plan, dimension};
 use qvd::simulator::gate_op;
 use qvd::{Backend, C64, Circuit, Gate, Instruction, Matrix, Options, reference};
@@ -456,4 +458,155 @@ fn wide_sectors_match_sums_over_the_same_states() {
         assert_eq!(x.count_ones(), 2);
         assert!(a.amplitude(x).norm() > 0.0);
     }
+}
+
+/// `<ψ|O|ψ>` on a dense state, one Pauli factor at a time.
+fn dense_expectation(state: &[C64], observable: &Observable) -> f64 {
+    let mut total = 0.0;
+    for (coefficient, pauli) in observable {
+        let mut out = state.to_vec();
+        for &(q, p) in pauli {
+            let gate = match p {
+                'X' => Gate::X,
+                'Y' => Gate::Y,
+                _ => Gate::Z,
+            };
+            reference::apply(&mut out, &gate.matrix(), &[q]);
+        }
+        let overlap: C64 = state.iter().zip(&out).map(|(a, b)| a.conj() * b).sum();
+        total += coefficient * overlap.re;
+    }
+    total
+}
+
+/// A random Pauli string of one to four factors on distinct qubits.
+fn random_pauli(rng: &mut impl Rng, n: usize) -> Vec<(usize, char)> {
+    let k = rng.random_range(1..=4.min(n));
+    common::random_qubits(rng, n, k)
+        .into_iter()
+        .map(|q| (q, ['X', 'Y', 'Z'][rng.random_range(0..3)]))
+        .collect()
+}
+
+#[test]
+fn sector_expectations_match_the_dense_reference() {
+    // Random strings (odd numbers of X and Y included, whose value is 0),
+    // repeated flip masks with different Z parts (summed in one walk), and
+    // a factor on a qubit the circuit does not have.
+    let mut rng = common::rng(31);
+    for seed in 0..60u64 {
+        let n = 3 + seed as usize % 8;
+        let circuit = random_conserving_circuit(&mut rng, n, 1 + seed as usize % (n - 1), 30);
+        let plan = Plan::new(n, ops(&circuit), 1 + seed as usize % 4, u64::MAX).expect("taken");
+        let state = plan.simulate();
+        let dense = reference::statevector(&circuit);
+        let mut observable: Observable = (0..12)
+            .map(|_| (rng.random::<f64>() - 0.5, random_pauli(&mut rng, n)))
+            .collect();
+        observable.push((0.7, vec![(0, 'X'), (1, 'X')]));
+        observable.push((-0.4, vec![(0, 'Y'), (1, 'Y')]));
+        observable.push((0.3, vec![(0, 'X'), (1, 'Y'), (2.min(n - 1), 'Z')]));
+        let got = state.expectation(&observable);
+        let want = dense_expectation(&dense, &observable);
+        assert!((got - want).abs() < 1e-11, "seed {seed}: {got} vs {want}");
+        // Beyond the circuit's qubits the state is |0>: Z reads 1, X 0.
+        let outside = vec![
+            (1.0, vec![(n, 'Z'), (0, 'Z')]),
+            (1.0, vec![(n + 2, 'X'), (0, 'Z')]),
+        ];
+        let want = dense_expectation(&dense, &vec![(1.0, vec![(0, 'Z')])]);
+        let got = state.expectation(&outside);
+        assert!((got - want).abs() < 1e-11, "seed {seed}: {got} vs {want}");
+    }
+}
+
+#[test]
+fn expectation_reads_conserving_circuits_off_the_sector() {
+    let mut rng = common::rng(32);
+    let exact = PropagationOptions {
+        min_abs_coefficient: 0.0,
+        max_terms: None,
+    };
+    // A hopping Hamiltonian's energy and the occupations: every pair's
+    // XX + YY and ZZ, and every Z.
+    let energy = |n: usize| -> Observable {
+        let mut o: Observable = Vec::new();
+        for q in 0..n {
+            o.push((0.1 * q as f64, vec![(q, 'Z')]));
+            for (letter, c) in [('X', 0.5), ('Y', 0.5), ('Z', 0.25)] {
+                o.push((c, vec![(q, letter), ((q + 1) % n, letter)]));
+            }
+        }
+        o
+    };
+    for (n, k, limit, layers) in [
+        // The cone (all 16 qubits) is wider than the limit; the sector
+        // (560 amplitudes) fits within it.
+        (16, 3, 12, 4),
+        // The cone fits (14 qubits), and the sector is 4.8x smaller.
+        (14, 7, 24, 4),
+        (12, 2, 11, 3),
+    ] {
+        let circuit = hopping(n, k, layers, &mut rng);
+        let observable = energy(n);
+        let result = expectation(&circuit, &observable, &exact, limit).expect("runs");
+        assert_eq!(
+            result.sector_states as u64,
+            dimension(n, k),
+            "{n} q {k} ones"
+        );
+        assert_eq!(result.truncated_one_norm, 0.0);
+        let want = dense_expectation(&reference::statevector(&circuit), &observable);
+        assert!(
+            (result.value - want).abs() < 1e-10,
+            "{n} q {k} ones: {} vs {want}",
+            result.value
+        );
+    }
+    // One gate that mixes 0 and 1 on a qubit: not on the sector, the same
+    // value.
+    let mut mixed = hopping(16, 3, 4, &mut rng);
+    mixed.gate(Gate::RX(0.3), &[5]);
+    let observable = energy(16);
+    let result = expectation(&mixed, &observable, &exact, 16).expect("runs");
+    assert_eq!(result.sector_states, 0);
+    let want = dense_expectation(&reference::statevector(&mixed), &observable);
+    assert!(
+        (result.value - want).abs() < 1e-10,
+        "{} vs {want}",
+        result.value
+    );
+}
+
+#[test]
+fn expectation_falls_back_to_the_whole_circuit_when_the_cone_breaks_the_number() {
+    // The last exchange on (0, 1) ends with an RXX, which commutes with
+    // X0 X1 and leaves the cone; the RYY and RZZ before it stay, and on
+    // their own they change the number. The whole circuit keeps it.
+    let mut rng = common::rng(33);
+    let mut circuit = hopping(12, 3, 6, &mut rng);
+    circuit
+        .gate(Gate::RZZ(0.4), &[0, 1])
+        .unitary(ryy(0.9), &[0, 1])
+        .gate(Gate::RXX(0.9), &[0, 1]);
+    let observable: Observable = vec![(1.0, vec![(0, 'X'), (1, 'X')])];
+    let cone = qvd::lightcone::cone(&circuit, &observable).expect("cone");
+    assert!(
+        Plan::for_circuit(&cone.circuit, 4, u64::MAX, false).is_none(),
+        "the cone should change the number"
+    );
+    let exact = PropagationOptions {
+        min_abs_coefficient: 0.0,
+        max_terms: None,
+    };
+    // Wider than the cones left to the plain state vector (10 qubits).
+    assert!(cone.qubits.len() > 10, "{}", cone.qubits.len());
+    let result = expectation(&circuit, &observable, &exact, 11).expect("runs");
+    assert_eq!(result.sector_states as u64, dimension(12, 3));
+    let want = dense_expectation(&reference::statevector(&circuit), &observable);
+    assert!(
+        (result.value - want).abs() < 1e-10,
+        "{} vs {want}",
+        result.value
+    );
 }

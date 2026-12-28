@@ -7,6 +7,90 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-28 — Expectation values on the number sector (0.1.33)
+
+**What.** `SectorState::expectation` (`src/sector.rs`): `<ψ|O|ψ>` for a
+sum of Pauli strings on a sector state. A string with X-part mask `x`
+maps `|b>` to `i^y (-1)^|b & z| |b ^ x>`, so it reads 0 when it has an
+odd number of X and Y factors, and otherwise is one walk over the sector
+that ranks the partner `b ^ x` of each state holding half of `x`'s
+qubits. Strings with the same `x` share the walk (a hopping term's
+`XX + YY`; every diagonal term together); chunk sums are added in order.
+`lightcone::expectation` (`sector_value` in `src/lightcone.rs`) offers the
+sector the cone's circuit, then the whole circuit, when the cone has more
+than 10 qubits and a non-Clifford rotation, and takes it when the sector
+fits in a state vector of `max_cone_qubits` qubits and the cone does not,
+or is at least 4× smaller than the cone's state vector (`auto`'s rule).
+The conservation check is the full one. New result field
+`sector_states` (Rust `Expectation`, Python `ExpectationResult`). So the
+Python `expectation`, the Qiskit estimator and the PennyLane device all
+get it.
+
+**Why.** Next item 2 (c). Circuits that keep the number (Heisenberg and
+Fermi-Hubbard evolution, hopping, Givens-rotation ansatzes: the VQE and
+dynamics circuits an estimator is asked about) have light cones that span
+the chain after a few Trotter steps, so 0.1.32 ran them on a full state
+vector up to 24 qubits and by truncated Pauli propagation above, which
+on Qiskit's 14-qubit Heisenberg circuit took 2.8 s and was off in the
+4th digit (bound 2.0e2); the sector answers exactly in 15 ms. Sampling
+already used the sector (0.1.31-0.1.32); expectation values did not.
+Other candidates: cheaper ranks (Next 2a) speed up what already runs;
+sweep sampling (Next 3) is larger and not verifiable in one run; light
+cones on one state vector for overlapping terms (Next 1a) helps a
+benchmark of our own. ffsim ("ffsim: faster
+simulation of fermionic quantum circuits", arXiv:2605.03123, Quantum
+2026) computes energies in a fixed-number (and Sz) sector the same way,
+as `vdot(vec, H @ vec)`.
+
+**Measured** (4-vCPU VM, 0.1.32 and 0.1.33 built from source,
+`bench_sector_expectation.py`, `results/sector_expectation.csv`; fresh
+process per call, conversion from Qiskit included, 5 interleaved rounds,
+4 threads (1)). Heisenberg XXZ chain (Qiskit `PauliEvolutionGate`,
+`LieTrotter(reps=10)`), energy: 16 q 8 ones 0.030 → 0.017 s; 20 q 10
+ones 0.103 → 0.063 (0.321 → 0.151); 24 q 4 ones 1.62 → 0.022 s (6.55 →
+0.022); 24 q 12 ones 1.79 → 0.73 (6.52 → 2.62); 32 q 4 ones, 40 q 4, 48 q
+3: 0.1.32 stopped at 120 s, 0.1.33 0.043, 0.083, 0.042 s. Random-pair
+hopping: 16/8 0.019 → 0.014; 20/10 0.067 → 0.047 (0.192 → 0.111); 24/4
+0.96 → 0.017 (3.45 → 0.018); 24/12 0.94 → 0.54 (3.52 → 1.93); 32/4,
+40/4, 48/3: 0.1.32 over 12 GB (Pauli propagation), 0.1.33 0.035, 0.064,
+0.034 s. Values within 2e-12 of the state vector up to 24 qubits.
+Circuits that do not keep the number (kicked Ising 3-5 steps `Z62` and
+`M`, 20-qubit random circuit): the check costs 3.4 µs (19-qubit cone)
+to 0.11 ms (random circuit, all pairs fused before the check; scratch
+Rust loop of 1,000 checks); fresh-process medians 0.75-1.29 over 5
+rounds, 0.92-1.12 over 15 (`sector_expectation_recheck.csv`), and
+in-process medians of 60 calls, 6 alternations
+(`ideas/inprocess_expectation.py`): 0.994 / 1.001 (kicked Ising cone, 4
+/ 1 threads), 1.017 / 1.007 (random 20 q). Rust examples
+(`examples_before_after_sector_expectation*.csv`, 5 rounds): 0.980-1.080,
+the five above 1.03 rechecked over 30 rounds at 0.995-1.048; the 1.048
+(Stim detectors d21, 53 ms, untouched code) read 0.992 with the builds
+swapped and 1.024 old against old.
+
+**Tests.** `tests/sector.rs`: 60 random conserving circuits (3-10 qubits,
+fusion 1-4) against the dense reference with random strings, shared flip
+masks and factors on qubits outside the circuit; the three routes into the
+sector (cone too wide, cone fits and sector 4.8× smaller, 12 qubits with
+a limit of 11) and a non-conserving circuit refused; the fallback to the
+whole circuit when the cone keeps an `RYY` without its `RXX`. Python:
+Qiskit's 14-qubit Heisenberg circuit against `Statevector`, and a limit
+too small for the sector. Mutations (no `i^y`; no half-filling test; no Z
+sign) fail 2, 3 and 2 tests.
+
+**Learned.** The quick check `auto` uses refused the Qiskit estimator's
+circuits: conversion for Pauli propagation writes `RYY` through its
+definition (`SXdg`, `CX`, `RZ`, `CX`, `SX`), and the `SXdg` on a fresh
+qubit is a mixing one-qubit gate. The full check accepts it, because the
+pair's `RXX` (native) closes the block before. Qiskit's
+`Statevector(qc)` on a 14-qubit `PauliEvolutionGate` exponentiates the
+whole Hamiltonian (minutes): decompose first in tests. Single fresh-process
+calls of 1-30 ms are too noisy to judge a 1% cost: time in process.
+
+**Next.** Cheaper ranks (DanceQ halves) now also speed up the expectation
+walk; an Sz (two-species) sector for Fermi-Hubbard circuits; gradients
+(`gradient`) on the sector; a comparison with ffsim on its own circuits
+under the CLAUDE.md rules.
+
 ## 2026-12-26 — The number sector visits only the groups a block mixes (0.1.32)
 
 **What.** `SectorState::apply` (`src/sector.rs`) no longer walks all

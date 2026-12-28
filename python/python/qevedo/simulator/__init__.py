@@ -344,6 +344,15 @@ def expectation(
     and the widest cone. ``max_cone_qubits=0`` turns it off (a 24-qubit
     cone takes 256 MB).
 
+    A circuit that never changes the number of 1s (exchange, Givens
+    rotations, hopping, Heisenberg or Fermi-Hubbard evolution from a basis
+    state, as Qiskit's ``PauliEvolutionGate`` writes them) is read off its
+    number sector instead: the ``C(n, k)`` basis states with its ``k`` ones,
+    every term exact (``sector_states`` in the result). It is used when the
+    sector fits within a state vector of ``max_cone_qubits`` qubits and the
+    cone does not, or when it is at least 4 times smaller than the cone's
+    state vector; up to 63 qubits.
+
     The observable ``O`` is a Pauli string, a ``{string: coefficient}``
     dict, a list of ``(string, coefficient)`` pairs, or a Qiskit
     ``SparsePauliOp``. Strings are sparse (``"Z62"``, ``"X0 Y3 Z7"``) or

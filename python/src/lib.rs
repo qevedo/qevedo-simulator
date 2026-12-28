@@ -528,6 +528,9 @@ struct PyExpectationResult {
     cone_terms: usize,
     /// The most qubits of such a cone (0 if none).
     cone_qubits: usize,
+    /// Amplitudes of the number sector the value was read from, exactly,
+    /// when the circuit keeps the number of 1s (0 if not used).
+    sector_states: usize,
     seconds: f64,
 }
 
@@ -535,8 +538,13 @@ struct PyExpectationResult {
 impl PyExpectationResult {
     fn __repr__(&self) -> String {
         format!(
-            "ExpectationResult(value={}, truncated_one_norm={:e}, peak_terms={}, cone_terms={}, cone_qubits={})",
-            self.value, self.truncated_one_norm, self.peak_terms, self.cone_terms, self.cone_qubits
+            "ExpectationResult(value={}, truncated_one_norm={:e}, peak_terms={}, cone_terms={}, cone_qubits={}, sector_states={})",
+            self.value,
+            self.truncated_one_norm,
+            self.peak_terms,
+            self.cone_terms,
+            self.cone_qubits,
+            self.sector_states
         )
     }
 }
@@ -579,6 +587,7 @@ fn expectation(
         final_terms: result.final_terms,
         cone_terms: result.cone_terms,
         cone_qubits: result.cone_qubits,
+        sector_states: result.sector_states,
         seconds: result.seconds,
     })
 }

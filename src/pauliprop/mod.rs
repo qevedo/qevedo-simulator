@@ -159,6 +159,10 @@ pub struct Expectation {
     pub cone_terms: usize,
     /// The most qubits of such a cone.
     pub cone_qubits: usize,
+    /// Amplitudes of the number sector the value was read from, when the
+    /// circuit keeps the number of 1s ([`crate::lightcone::expectation`]):
+    /// then every term is exact. 0 otherwise.
+    pub sector_states: usize,
     pub seconds: f64,
 }
 

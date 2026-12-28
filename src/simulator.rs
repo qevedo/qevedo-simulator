@@ -310,7 +310,7 @@ const MAX_ACTIVE_QUBITS: usize = 28;
 /// closest at 4.06x (10 qubits, 5 ones: 1.4-1.9x faster) and 4.4x (12
 /// qubits: 1.2-2.4x); with the earlier kernel the threshold was 8.
 /// Measured in `benchmarks/bench_sector.py` (`results/sector.csv`).
-const SECTOR_ADVANTAGE: f64 = 4.0;
+pub(crate) const SECTOR_ADVANTAGE: f64 = 4.0;
 
 /// `Backend::Auto` runs a circuit on its number sector instead of a matrix
 /// product state up to this many amplitudes (16 GiB).

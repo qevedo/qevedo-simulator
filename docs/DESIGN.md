@@ -1326,6 +1326,31 @@ lone `RXX`, `CX` and an `X` on a qubit already mixed; ranks against the
 enumerated states and at 63 qubits. Two mutations (preparations accepted on
 touched qubits; groups of weight 1 skipped) each fail 3-4 of the 6 tests.
 
+**Expectation values** (0.1.33, `SectorState::expectation`, called from
+`lightcone::expectation`). A Pauli string with X-part mask `x`, Z-part mask
+`z` and `y` Ys maps `|b>` to `i^y (-1)^|b & z| |b ^ x>`; the partner
+`b ^ x` stays in the sector only when `b` holds half of `x`'s qubits, so a
+string with an odd number of X and Y factors reads 0 and the others are
+one walk over the sector (Gosper's step, the partner ranked by table).
+Strings with the same `x` share the walk, so a hopping term's `XX + YY`
+and all diagonal terms cost one walk each; chunks run on threads and their
+sums are added in order, so the value does not depend on the thread count.
+`lightcone::expectation` offers the sector the cone's circuit, then the
+whole circuit (a cone can drop an `RXX` and keep its `RYY`, which alone
+changes the number), when the cone has more than 10 qubits and a
+non-Clifford rotation, and takes it when the sector fits within a state
+vector of `max_cone_qubits` qubits and the cone does not, or is 4× smaller
+than the cone's. The conservation check is the full one (not `auto`'s
+quick refusal), because Qiskit's conversion for Pauli propagation writes
+`RYY` as `SXdg`, `CX`, `RZ`, `CX`, `SX`; it cost 3.4 µs on the kicked Ising
+circuit's 19-qubit cone and 0.11 ms on a 20-qubit random circuit whose
+pairs never meet a third qubit (the worst case: every pair fused before the
+check), next to a cone of more than 10 qubits. Tests: 60 random conserving
+circuits against the reference state with random strings (odd ones,
+shared flip masks, qubits outside the circuit), the three routes into the
+sector, and the fallback to the whole circuit; three mutations (no `i^y`,
+no half-filling test, no Z sign) each fail 2-3 tests.
+
 ## 14. Not done yet
 
 - **Calibration.** Fusion width (4) and region size (2^14 blocks) are fixed

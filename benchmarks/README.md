@@ -28,6 +28,7 @@ benchmarks/
 │   ├── pauliprop.csv           expectation values: Qevedo vs IBM's pauli-prop
 │   ├── pauliprop_noise.csv     expectation values with depolarizing noise: Qevedo only, p = 0, 1e-3, 1e-2
 │   ├── lightcone_expectation.csv expectation values on light cones against Pauli propagation alone: Qevedo only
+│   ├── sector_expectation.csv  expectation values on the number sector: 0.1.32 against 0.1.33, conserving and other circuits (`_recheck`: 15 rounds of the others)
 │   ├── sector.csv              circuits that keep the number of 1s: the number sector against the state vector and the MPS, Qevedo only
 │   ├── auto_before_after.csv   `backend="auto"` on circuits the sector does not take, two builds interleaved (0.1.30 vs 0.1.31; `_sector_kernel` and its 21-round `_recheck`: 0.1.31 vs 0.1.32)
 │   └── stabilizer_steps.csv    how each optimisation changed the d=101 time
@@ -54,6 +55,7 @@ benchmarks/
 ├── bench_pauliprop.py          runs Qevedo and pauli-prop on every case -> pauliprop.csv
 ├── bench_pauliprop_noise.py    the kicked Ising circuit with and without depolarizing noise -> pauliprop_noise.csv
 ├── bench_lightcone.py          the kicked Ising circuit on light cones and by Pauli propagation alone -> lightcone_expectation.csv
+├── bench_sector_expectation.py two builds' `expectation` on circuits that keep the number of 1s and on others -> sector_expectation.csv
 ├── bench_sector.py             hopping and Heisenberg circuits on the number sector, the state vector and the MPS -> sector.csv
 ├── compare_auto_builds.py      `auto` on other circuits, two builds interleaved -> auto_before_after.csv
 └── plot.py                     results/*.csv -> charts/*.svg
@@ -584,6 +586,26 @@ above what each case needs so that only the threshold truncates. Its
 its total adds moving the Cliffords out in Python and evolving the final
 strings through them in Qiskit. Both return the same value, the same
 number of strings and the same dropped one-norm in every case.
+
+## Expectation values on the number sector
+
+`bench_sector_expectation.py` (0.1.33, `results/sector_expectation.csv`)
+times `qevedo.simulator.expectation` at its defaults in two builds, 0.1.32
+and 0.1.33 built from source, on Qiskit circuits that keep the number of
+1s (`bench_sector.py`'s Heisenberg chains and random-pair hopping, with
+the chain's energy as the observable) and on circuits that do not (the
+127-qubit kicked Ising circuit at 3-5 steps, `Z62` and `M`; a 20-qubit
+random circuit), each call in a fresh process with one warm-up, builds
+alternating, 5 rounds on 4 threads and on 1, a process stopped at 120 s
+or 12 GB. The table and its weak spots are in the main README (number
+sector section). In short: 0.1.33 reads every conserving case off the
+sector, exactly (within 2e-12 of the state vector up to 24 qubits),
+1.4-2.5× faster at half filling, 56-304× faster at 24 qubits with 4
+ones, and in 0.03-0.09 s at 32-48 qubits where 0.1.32's Pauli
+propagation ran past 120 s or 12 GB. On the other circuits the added
+check costs 3.4 µs to 0.11 ms; the 5-round medians there (0.75-1.29) are
+fresh-process noise on 1-30 ms calls, see `_recheck` and
+`ideas/inprocess_expectation.py`.
 
 ## Expectation values on light cones
 

@@ -1,0 +1,25 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+statevector random 26 f32,5,2.09,2.103,1.006,1.006
+statevector qft 26 f32,5,0.755,0.758,1.004,1.004
+statevector random 25 f64,5,1.939,1.923,0.992,0.980
+shots 24 qubits 1M shots,5,0.724,0.723,0.999,0.992
+mps random 100 depth 16 chi 128,5,4.609,4.577,0.993,0.991
+mps qft 100,5,0.09,0.088,0.978,1.043
+nearclifford 100 qubits 24 T,5,0.237,0.236,0.996,0.992
+nearclifford 100 qubits 24 T 10k shots,5,0.31,0.316,1.019,1.060
+nearclifford 100 qubits 24 T 100k shots,5,0.683,0.68,0.996,0.994
+pauliprop 20 steps 0.2,5,0.15,0.151,1.007,1.026
+pauliprop 5 steps 1.2,5,0.451,0.456,1.011,1.002
+stabilizer d21,5,0.024,0.025,1.042,1.080
+stabilizer d51,5,0.294,0.292,0.993,0.997
+stabilizer d21 noise 0.001,5,0.032,0.031,0.969,1.000
+stabilizer d51 noise 0.001,5,0.405,0.405,1.000,0.998
+stim detectors d21 (sample),5,0.059,0.053,0.898,1.031
+stim detectors d51 (sample),5,0.711,0.727,1.023,1.020
+sector hopping 20 10,5,0.0253,0.0247,0.976,0.996
+sector hopping 24 12,5,0.3391,0.334,0.985,0.996
+sector hopping 32 4,5,0.011,0.0109,0.991,1.000
+sector hopping 40 4,5,0.0315,0.0315,1.000,1.003
+sector hopping 48 3,5,0.0054,0.0054,1.000,1.000
+sector chain 24 12,5,0.4792,0.4777,0.997,1.008
+sector chain 48 3,5,0.0072,0.0072,1.000,1.000

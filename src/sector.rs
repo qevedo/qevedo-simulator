@@ -886,6 +886,107 @@ impl SectorState {
         }
     }
 
+    /// `<ψ|O|ψ>` for a sum `O` of Pauli strings with real coefficients
+    /// (factors `(qubit, 'X' | 'Y' | 'Z')`, at most one per qubit).
+    ///
+    /// A Pauli string is `i^y X^x Z^z` for its masks of qubits with an X
+    /// part (`x`: X and Y) and a Z part (`z`: Z and Y) and its `y` Ys, so
+    /// it maps basis state `b` to `i^y (-1)^|b & z| |b ^ x>`, and
+    /// `<ψ|P|ψ> = Σ_b conj(ψ[b ^ x]) i^y (-1)^|b & z| ψ[b]`. The partner
+    /// `b ^ x` has as many ones as `b` only when `b` holds exactly half of
+    /// `x`'s qubits; for every other `b` it lies outside the sector, where
+    /// the amplitude is zero. A string with an odd number of X and Y
+    /// factors therefore has value 0 (it changes the number), and the
+    /// others are a sum over the sector's states.
+    ///
+    /// Strings with the same `x` share their partners: they are summed in
+    /// one walk over the sector, which ranks each partner once (so the
+    /// `XX + YY` of a hopping term, and every diagonal term together, cost
+    /// one walk). Chunks of the walk run on separate threads; their sums
+    /// are added in a fixed order, so the value does not depend on the
+    /// thread count.
+    pub fn expectation(&self, observable: &[(f64, Vec<(usize, char)>)]) -> f64 {
+        let n = self.sector.n;
+        // (x, [(coefficient times i^y, z)]), in order of first appearance.
+        let mut groups: Vec<(u64, Vec<(C64, u64)>)> = Vec::new();
+        for (coefficient, factors) in observable {
+            let (mut x, mut z, mut ys) = (0u64, 0u64, 0usize);
+            let mut zero = false;
+            for &(q, letter) in factors {
+                if q >= n {
+                    // A qubit the circuit does not reach stays in |0>: Z
+                    // reads 1 there, X and Y read 0.
+                    zero |= letter != 'Z';
+                    continue;
+                }
+                match letter {
+                    'X' => x |= 1 << q,
+                    'Z' => z |= 1 << q,
+                    _ => {
+                        x |= 1 << q;
+                        z |= 1 << q;
+                        ys += 1;
+                    }
+                }
+            }
+            if zero || x.count_ones() % 2 == 1 {
+                continue;
+            }
+            let phase = [
+                C64::new(1.0, 0.0),
+                C64::new(0.0, 1.0),
+                C64::new(-1.0, 0.0),
+                C64::new(0.0, -1.0),
+            ][ys % 4];
+            let term = (phase * *coefficient, z);
+            match groups.iter_mut().find(|(gx, _)| *gx == x) {
+                Some((_, terms)) => terms.push(term),
+                None => groups.push((x, vec![term])),
+            }
+        }
+        let dim = self.sector.dim;
+        if dim == 0 {
+            return 0.0;
+        }
+        let chunks = dim.div_ceil(CHUNK);
+        let mut total = C64::new(0.0, 0.0);
+        for (x, terms) in &groups {
+            let half = x.count_ones() / 2;
+            let chunk = |c: usize| -> C64 {
+                let first = c * CHUNK;
+                let end = (first + CHUNK).min(dim);
+                let mut b = self.sector.unrank(first);
+                let mut sum = C64::new(0.0, 0.0);
+                for i in first..end {
+                    let a = self.amplitudes[i];
+                    if (b & x).count_ones() == half && a != C64::new(0.0, 0.0) {
+                        let partner = if *x == 0 {
+                            a
+                        } else {
+                            self.amplitudes[self.sector.rank(b ^ x)]
+                        };
+                        let weight: C64 = terms
+                            .iter()
+                            .map(|&(t, z)| if (b & z).count_ones() % 2 == 1 { -t } else { t })
+                            .sum();
+                        sum += partner.conj() * weight * a;
+                    }
+                    if i + 1 < end {
+                        b = Sector::next(b);
+                    }
+                }
+                sum
+            };
+            let sums: Vec<C64> = if chunks < SERIAL_CHUNKS {
+                (0..chunks).map(chunk).collect()
+            } else {
+                (0..chunks).into_par_iter().map(chunk).collect()
+            };
+            total += sums.into_iter().sum::<C64>();
+        }
+        total.re
+    }
+
     /// `shots` basis states drawn from the state's distribution, in
     /// increasing order.
     pub fn sample(&self, shots: usize, rng: &mut impl Rng) -> Vec<u64> {

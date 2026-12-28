@@ -858,6 +858,51 @@ write it) are not recognised by `auto`, and once the transpiler merges the
 one-qubit gates not at all. The state vector's times here are this VM's
 (26 qubits: 9.66 s for 403 gates).
 
+**Expectation values on the sector** (0.1.33). `expectation`, and so the
+Qiskit estimator and the PennyLane device, reads a circuit that keeps the
+number off its sector: one state, every term exact, a Pauli string's
+value a single walk over the sector (strings that flip the same qubits,
+such as a hopping term's `XX + YY`, share it). It is used when the sector
+fits within a state vector of `max_cone_qubits` qubits (24 by default)
+and the light cone does not, or when it is at least 4 times smaller than
+the cone's state vector. Unlike `auto`, it checks the circuit in full, so
+it also takes the `SX`, `CX`, `RZ` ladders Qiskit's conversion for Pauli
+propagation writes for `RYY`. 0.1.32 against 0.1.33, both built from
+source on the same 4-vCPU VM, each call in a fresh process including the
+conversion from Qiskit, median of 5 interleaved runs
+([`benchmarks/bench_sector_expectation.py`](benchmarks/bench_sector_expectation.py),
+`results/sector_expectation.csv`). The observable is the chain's energy
+(`heisenberg`: the XXZ Hamiltonian the circuit evolves, 3(n-1) terms;
+`hopping`: `XX + YY + ZZ` on every neighbour pair and `0.1 q Z_q`):
+
+| Circuit | Qubits | Ones | 0.1.32, 4 threads (1) | 0.1.33, 4 threads (1) |
+|---|---|---|---|---|
+| heisenberg | 16 | 8 | 0.030 s (0.027), cone | **0.017 s** (0.018) |
+| heisenberg | 20 | 10 | 0.103 s (0.321), cone | **0.063 s** (0.151) |
+| heisenberg | 24 | 4 | 1.62 s (6.55), cone | **0.022 s** (0.022) |
+| heisenberg | 24 | 12 | 1.79 s (6.52), cone | **0.73 s** (2.62) |
+| heisenberg | 32 / 40 / 48 | 4 / 4 / 3 | Pauli propagation, stopped at 120 s | **0.043 / 0.083 / 0.042 s** (0.043 / 0.090 / 0.042) |
+| hopping | 16 | 8 | 0.019 s (0.020), cone | **0.014 s** (0.014) |
+| hopping | 20 | 10 | 0.067 s (0.192), cone | **0.047 s** (0.111) |
+| hopping | 24 | 4 | 0.96 s (3.45), cone | **0.017 s** (0.018) |
+| hopping | 24 | 12 | 0.94 s (3.52), cone | **0.54 s** (1.93) |
+| hopping | 32 / 40 / 48 | 4 / 4 / 3 | Pauli propagation, over 12 GB | **0.035 / 0.064 / 0.034 s** (0.035 / 0.076 / 0.035) |
+
+Both builds agree with the state vector to 2e-12 or better up to 24
+qubits; above, 0.1.32 gave no value within 120 s or 12 GB. Weak spots: at
+half filling the gain is 1.4-2.5×, the sector's per-amplitude cost
+again; circuits that do not keep the number pay for the check (3.4 µs on
+the 19-qubit cone of the kicked Ising circuit, 0.11 ms on a 20-qubit
+random circuit whose pairs never meet a third qubit, against calls of
+12-33 ms). One fresh-process call per round is noisy at these sizes: on
+the kicked Ising and random cases the medians read 0.75-1.29 after/before
+over 5 rounds and 0.92-1.12 over 15 (`sector_expectation_recheck.csv`),
+and medians of 60 calls in one process, builds alternated, read
+0.994-1.001 on the kicked Ising cone and 1.007-1.017 on the random
+circuit (`benchmarks/ideas/inprocess_expectation.py`, 6 alternations). This is Qevedo against itself;
+fermionic simulators such as ffsim (arXiv:2605.03123) also keep a fixed
+particle number and were not timed.
+
 ## How many qubits?
 
 A full state of *n* qubits holds 2ⁿ amplitudes: 8 bytes each in single
@@ -1111,7 +1156,9 @@ of any gates except two- and more-qubit `Unitary` matrices, with Pauli
 noise channels anywhere (`c.depolarize1(q, p)`, `c.depolarize2(a, b, p)`,
 `c.noise(...)`). `qvd::lightcone::expectation(&circuit, &observable,
 &options, 24)` runs light cones of up to 24 qubits on a state vector
-first (any gates there, `Unitary` matrices included), and
+first (any gates there, `Unitary` matrices included) and circuits that
+keep the number of 1s on their number sector
+(`qvd::sector::Plan::simulate`, then `SectorState::expectation`), and
 `qvd::lightcone::cone` returns the reduced circuit itself:
 
 ```rust

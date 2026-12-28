@@ -434,6 +434,38 @@ def test_expectation_against_qiskit():
         assert got.value == pytest.approx(want, abs=1e-9)
 
 
+def test_expectation_on_the_number_sector_against_qiskit():
+    # Qiskit's own Heisenberg evolution (a PauliEvolutionGate of the XXZ
+    # chain) from 3 ones in 14 qubits keeps the number: its energy and
+    # occupations are read off the 364-amplitude sector, exactly.
+    pytest.importorskip("qiskit")
+    from qiskit import QuantumCircuit
+    from qiskit.circuit.library import PauliEvolutionGate
+    from qiskit.quantum_info import SparsePauliOp, Statevector
+    from qiskit.synthesis import LieTrotter
+
+    n = 14
+    terms = [(p, [i, i + 1], 1.0 if p != "ZZ" else 0.5) for i in range(n - 1) for p in ("XX", "YY", "ZZ")]
+    hamiltonian = SparsePauliOp.from_sparse_list(terms, n)
+    qc = QuantumCircuit(n)
+    qc.x([2, 7, 11])
+    qc.append(PauliEvolutionGate(hamiltonian, time=1.5, synthesis=LieTrotter(reps=6)), range(n))
+    observable = hamiltonian + SparsePauliOp.from_sparse_list([("Z", [q], 0.1 * q) for q in range(n)], n)
+    observable += SparsePauliOp.from_sparse_list([("XY", [0, 5], 0.3), ("X", [3], 1.0)], n)
+    # The Trotter circuit itself (Statevector would exponentiate the whole
+    # Hamiltonian instead).
+    want = Statevector(qc.decompose()).expectation_value(observable).real
+    got = expectation(qc, observable, max_cone_qubits=12)
+    assert got.sector_states == math.comb(n, 3) and got.truncated_one_norm == 0
+    assert got.value == pytest.approx(want, abs=1e-10)
+    # Not when the limit leaves no room for the sector (Pauli propagation,
+    # here on a 2-step circuit to keep it short).
+    short = QuantumCircuit(n)
+    short.x([2, 7, 11])
+    short.append(PauliEvolutionGate(hamiltonian, time=0.2, synthesis=LieTrotter(reps=1)), range(n))
+    assert expectation(short, "Z0", max_cone_qubits=8).sector_states == 0
+
+
 def test_noise_channels_flip_at_their_rates():
     pytest.importorskip("numpy")
     n, shots = 200, 20_000

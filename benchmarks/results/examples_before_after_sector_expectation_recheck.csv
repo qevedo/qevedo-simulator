@@ -1,0 +1,6 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+mps qft 100,30,0.085,0.088,1.035,0.995
+nearclifford 100 qubits 24 T 10k shots,30,0.296,0.304,1.027,1.008
+stabilizer d21,30,0.025,0.025,1.000,1.000
+stabilizer d21 noise 0.001,30,0.03,0.031,1.033,1.000
+stim detectors d21 (sample),30,0.053,0.054,1.019,1.048
