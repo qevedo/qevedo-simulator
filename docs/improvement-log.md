@@ -86,6 +86,20 @@ pair's `RXX` (native) closes the block before. Qiskit's
 whole Hamiltonian (minutes): decompose first in tests. Single fresh-process
 calls of 1-30 ms are too noisy to judge a 1% cost: time in process.
 
+**Release.** `Release 0.1.33` (ea8e5b7) pushed; its Release run
+52275375436 failed four times (the first attempt and three reruns by
+`retry-release.yml`, 10:24-12:11 UTC), each time on a macOS job "not
+acquired by Runner of type hosted" (attempt 1 the macOS test job,
+attempts 2-4 the macOS arm64 wheel); every other job passed, so nothing
+was published and 0.1.33 is not on PyPI. The feature commit's CI passed
+on its second attempt. Not retried by other means; left to the owner
+(rerun the failed jobs). qevedo.com not updated: its rule is to wait for
+PyPI. Prepared for the next run, once 0.1.33 is on PyPI: a benchmarks
+entry "Expectation values on the number sector" (the table above, with
+links to `bench_sector_expectation.py` and `sector_expectation.csv` at
+a346cd2), a methods entry (tag extended; ffsim arXiv:2605.03123 and FQE
+arXiv:2104.13944 as sources), and the home page's simulator highlight.
+
 **Next.** Cheaper ranks (DanceQ halves) now also speed up the expectation
 walk; an Sz (two-species) sector for Fermi-Hubbard circuits; gradients
 (`gradient`) on the sector; a comparison with ffsim on its own circuits
