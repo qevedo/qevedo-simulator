@@ -456,7 +456,7 @@ impl PyRunResult {
     }
 
     /// The method that ran: "statevector", "stabilizer", "mps",
-    /// "near_clifford" or "number_sector".
+    /// "near_clifford", "number_sector" or "sweep".
     #[getter]
     fn backend(&self) -> String {
         self.backend.clone()
@@ -634,6 +634,7 @@ fn backend_name(backend: Backend) -> &'static str {
         Backend::Mps => "mps",
         Backend::NearClifford => "near_clifford",
         Backend::NumberSector => "number_sector",
+        Backend::Sweep => "sweep",
     }
 }
 
@@ -645,9 +646,10 @@ fn parse_backend(name: &str) -> PyResult<Backend> {
         "mps" | "matrix_product_state" => Backend::Mps,
         "near_clifford" | "nearclifford" => Backend::NearClifford,
         "number_sector" | "sector" => Backend::NumberSector,
+        "sweep" => Backend::Sweep,
         _ => {
             return Err(value_error(format!(
-                "unknown backend `{name}` (auto, statevector, stabilizer, mps, near_clifford, number_sector)"
+                "unknown backend `{name}` (auto, statevector, stabilizer, mps, near_clifford, number_sector, sweep)"
             )));
         }
     })

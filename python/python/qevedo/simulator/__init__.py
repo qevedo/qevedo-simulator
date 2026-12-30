@@ -76,7 +76,7 @@ __all__ = [
     "__version__",
 ]
 
-BACKENDS = ("auto", "statevector", "stabilizer", "mps", "near_clifford", "number_sector")
+BACKENDS = ("auto", "statevector", "stabilizer", "mps", "near_clifford", "number_sector", "sweep")
 
 
 def _is_qiskit(circuit) -> bool:
@@ -110,12 +110,16 @@ def run(
     ``QuantumCircuit``, or OpenQASM 2/3 text).
 
     ``backend`` is one of ``"auto"``, ``"statevector"``, ``"stabilizer"``,
-    ``"mps"``, ``"near_clifford"`` and ``"number_sector"`` (circuits that,
+    ``"mps"``, ``"near_clifford"``, ``"number_sector"`` (circuits that,
     after preparing a basis state with ``k`` ones, never change the number
     of 1s, simulated exactly on the ``C(n, k)`` basis states with ``k``
-    ones; ``"auto"`` picks it when that is at least 8 times smaller than
+    ones; ``"auto"`` picks it when that is at least 4 times smaller than
     the state vector, and instead of the MPS unless the circuit is a
-    chain of neighbouring pairs). ``precision`` (``"single"`` or
+    chain of neighbouring pairs) and ``"sweep"`` (circuits measured at the
+    end: each qubit is measured as soon as its last gate has run and its
+    place reused, so a shot needs a state of only the qubits alive at once,
+    the "band", reported as ``peak_active_qubits``; exact, one pass per
+    shot, for wide shallow circuits; never chosen by ``"auto"``). ``precision`` (``"single"`` or
     ``"double"``) applies to the state vector. ``max_bond_dimension`` and
     ``truncation_threshold`` control the MPS: at most that many singular
     values per bond, and the smallest are dropped while the sum of their
@@ -126,7 +130,8 @@ def run(
     The result has ``counts`` (bitstrings with classical bit 0 on the
     right, as in Qiskit), ``backend`` (the method that ran), timings, and
     method-specific statistics: ``fidelity`` and ``max_bond_dimension`` for
-    the MPS, ``peak_active_qubits`` for the near-Clifford backend.
+    the MPS, ``peak_active_qubits`` for the near-Clifford backend and the
+    sweep's band.
 
     Pauli noise channels (``x_error``, ``depolarize1``, ...) are sampled
     independently in every shot by the stabilizer backend (Clifford

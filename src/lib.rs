@@ -26,6 +26,7 @@ pub mod simulator;
 pub mod stabilizer;
 pub mod state;
 pub mod stim;
+pub mod sweep;
 pub mod threads;
 
 pub use circuit::{Circuit, Gate, Instruction, Noise, Pauli};

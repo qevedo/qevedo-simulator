@@ -1351,7 +1351,74 @@ shared flip masks, qubits outside the circuit), the three routes into the
 sector, and the fallback to the whole circuit; three mutations (no `i^y`,
 no half-filling test, no Z sign) each fail 2-3 tests.
 
-## 14. Not done yet
+## 14. Sweep sampling (`sweep.rs`)
+
+`Backend::Sweep` (0.1.34; Python `backend="sweep"`) samples circuits
+measured at the end without ever holding their full state. A qubit can be
+measured as soon as its last gate has run, and need not exist before its
+first gate, so a shot sweeps over the circuit: finish one qubit (run the
+gates it still depends on, and those they depend on), measure it, reuse
+its place, finish the next. The state holds only the qubits that have
+started and not finished, the *band*. Each bit is drawn from its exact
+conditional distribution given the bits before it, so the samples are
+exact. This is qubit-reuse compilation (DeCross et al., arXiv:2210.08039,
+PRX 13, 041057 (2023), where a finished qubit is measured and reset on
+hardware) used for simulation; the owner's NumPy prototype is
+`benchmarks/ideas/sweep_sampling.py`.
+
+**Plan** (`Plan::for_circuit`). Diagonal gates that only diagonal gates
+follow on their qubits are dropped first (they change no probability of a
+final computational-basis measurement): the kicked Ising circuit's last
+`RZZ` layer, which takes its band at 3 steps from 17 to 12. The order of
+the qubits decides the band, a path-width problem; the plan takes the
+narrowest of the breadth-first orders of the interaction graph from up to
+128 starting qubits and, when `qubits^2 * gates <= 4e7`, of four greedy
+orders (finish next the alive qubit whose remaining gates leave the fewest
+alive). `Sweep::schedule` turns an order into gates and measurements: a
+depth-first walk back from each of the qubit's remaining gates through the
+gates before them on their other qubits. Slots go to qubits as they start,
+the lowest free one first; a measurement frees its slot. The gates, on
+slots, are fused to `max_fused_qubits` with each measurement as an
+unfusable marker op (`fusion::fuse_indexed` returns each fused op with the
+index of the op its group started from, which identifies the markers), so
+nothing on a slot's next qubit moves above the measurement of the
+previous one.
+
+**Pass** (`Plan::pass`). A state vector of `2^band` amplitudes in the usual
+blocked layout, with the plan's kernels built once per run for its size;
+a measurement is `probability_one` (one pass) and one 2×2 pass that keeps
+the half read, renormalised, and moves it to `|0>` (collapse and reset
+together). An unmeasured qubit is swept too, its bit drawn and discarded,
+which traces it out. Each shot has its own random stream, so samples do
+not depend on the thread count. While a state is at most 8 MB (band 20 in
+single precision) shots run in parallel, one state per thread, on serial
+kernels; larger ones one at a time on threaded kernels. On the 127-qubit
+kicked Ising circuit (4 threads) parallel shots took 16 ms a shot at band
+17 against 78 ms, and 3.5-5.6 s against 3.3-3.5 s at band 24.
+
+**Cost and limits.** One pass over `2^band` amplitudes per fused gate and
+two per measurement, per shot; nothing is shared between shots. At band 24
+(5 steps) a shot is 221 fused gates and 127 measurements, 475 passes over
+128 MB: the measurements are more than half of the passes. Not chosen by
+`auto`: a circuit whose band is close to its width is cheaper on the state
+vector, which samples every shot from one state, and a low-entanglement
+circuit with a wide band can be cheaper on the MPS.
+
+**Correctness** (`tests/sweep.rs`): 60 random circuits of 2-10 qubits
+(dense 1-3-qubit unitaries, diagonal ones, `CX`, `CCX`, `RZ`, `H`, a
+diagonal `RZZ` layer at the end, sometimes an untouched qubit) at fusion
+widths 1, 2 and 4: every outcome's probability from a forced pass
+(`Plan::probability`, the product of the conditionals) against the
+reference state, to 1e-12 (over 10,000 outcomes), and in single precision
+to 1e-5; sampled distributions of random measured subsets into shuffled
+classical bits within 5σ over 100,000 shots in both precisions; the same
+counts on 1 and 4 threads on both sides of the parallel-shots limit; the
+band of a 10 × 10 grid's two-step kicked Ising circuit; refusal of
+mid-circuit measurements, resets and noise. Three mutations (the slot not
+reset after a 1; every diagonal gate dropped; markers fusable) each fail
+3-4 of the 6 tests.
+
+## 15. Not done yet
 
 - **Calibration.** Fusion width (4) and region size (2^14 blocks) are fixed
   defaults chosen from the measurements above. A per-machine calibration

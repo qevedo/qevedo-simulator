@@ -10,7 +10,7 @@ simulating a large circuit is limited by **memory bandwidth**, not by
 arithmetic. Every gate on a 30-qubit state reads and writes 8–16 GiB, so the
 fastest simulator is the one that makes the fewest passes over memory.
 
-It has six backends behind one interface: an AVX2 state vector; a
+It has seven backends behind one interface: an AVX2 state vector; a
 stabilizer backend for Clifford circuits, with Pauli noise and classical
 feedback, that reads Stim's circuit files and returns detection events; a
 near-Clifford backend (a Clifford frame around a small dense state, after
@@ -18,7 +18,10 @@ Clifft) for circuits with few non-Clifford gates, noise included; a matrix
 product state backend for low-entanglement circuits; a number-sector
 backend for circuits that never change the number of 1s (hopping,
 exchange, Heisenberg and fermionic evolution), on the `C(n, k)` basis states
-with `k` ones instead of all `2^n`; and Pauli propagation
+with `k` ones instead of all `2^n`; a sweep sampler for wide, shallow
+circuits measured at the end, which measures each qubit as soon as its last
+gate has run and reuses its place, so a shot holds only the qubits alive at
+once; and Pauli propagation
 for expectation values of circuits far beyond any state vector, such as
 `<Z62>` of IBM's 127-qubit kicked Ising "utility" circuit, with the same
 result as IBM's pauli-prop. Qiskit (backend, primitives, dynamic circuits
@@ -903,6 +906,48 @@ circuit (`benchmarks/ideas/inprocess_expectation.py`, 6 alternations). This is Q
 fermionic simulators such as ffsim (arXiv:2605.03123) also keep a fixed
 particle number and were not timed.
 
+### Wide, shallow circuits: samples from a sweep
+
+A qubit can be measured as soon as its last gate has run, and need not
+exist before its first. `backend="sweep"` (0.1.34, `qvd::sweep`) draws each
+shot by sweeping over the circuit: it finishes one qubit (runs the gates
+it still depends on), measures it, reuses its place for a qubit not yet
+started, and goes on, so the state holds only the qubits alive at once, the
+*band*, and every bit comes from its exact conditional distribution. It is
+the qubit-reuse compilation of DeCross et al. (arXiv:2210.08039, PRX 13,
+041057 (2023)) used to simulate: the circuit on `n` qubits runs as a
+circuit on `band` slots with mid-circuit measurements and resets. Diagonal
+gates at the very end (they change no probability) are dropped first, and
+the order of the qubits is the narrowest of breadth-first orders from up
+to 128 starts and of four greedy ones. The band is reported as
+`peak_active_qubits`. `auto` never picks it.
+
+IBM's 127-qubit kicked Ising circuit (θ_h = 0.7, every qubit measured;
+[`benchmarks/bench_sweep.py`](benchmarks/bench_sweep.py),
+`results/sweep.csv`, 5 interleaved rounds, median wall time of `run`,
+4 threads (1 thread)). Planning is the 0-shot time. Qevedo against itself:
+`auto` runs these on the MPS, which is approximate.
+
+| Steps | Band | Plan | 10 shots | 100 shots | 1,000 shots | `auto` (MPS), 100 shots |
+|---|---|---|---|---|---|---|
+| 1 | 1 | 0.005 s | 0.007 s (0.005) | 0.019 s (0.009) | 0.031 s (0.030) | 0.072 s, fidelity 1.0 |
+| 2 | 7 | 0.007 s | 0.010 s (0.007) | 0.021 s (0.013) | 0.042 s (0.071) | stopped after 120 s |
+| 3 | 12 | 0.011 s | 0.020 s (0.028) | 0.063 s (0.161) | 0.49 s (1.52) | stopped after 120 s |
+| 4 | 17 | 0.027 s | 0.23 s (0.79) | 1.94 s (6.79) | 16.7 s (61.9) | not run |
+| 5 | 24 | 0.051 s | 36.2 s (not run) | not run | not run | not run |
+
+The samples are checked on the whole output: the mean of Z on each of the
+127 qubits from 1,000 shots (10 at 5 steps) against its exact value from
+the light cone (`expectation`), worst deviation 2.4-3.1 standard errors
+over the 127 qubits at 1-4 steps (3.5 at 5 steps from 10 shots); the
+Rust tests check every outcome's probability against the full state to
+1e-12. The weaknesses: one pass over `2^band` amplitudes per fused gate
+and two per measurement, per shot, with nothing shared between shots, so
+the cost grows as `2^band` times the shots: 3.6 s a shot at a band of 24
+(4 threads), where more than half the passes are measurements, and a band
+of 29 (6 steps) was not run. A circuit whose band is near its width is
+cheaper on the state vector, which samples all shots from one state.
+
 ## How many qubits?
 
 A full state of *n* qubits holds 2ⁿ amplitudes: 8 bytes each in single
@@ -924,7 +969,9 @@ Clifford circuits with a few non-Clifford gates (Qevedo's near-Clifford
 backend: 200 qubits with 20 T gates in a tenth of a second),
 low-entanglement circuits (Qevedo's MPS backend: 100 qubits and more),
 circuits that keep the number of 1s (Qevedo's number sector: 48 qubits
-with 3 ones in 0.016 s), expectation values of observables that stay
+with 3 ones in 0.016 s), samples of wide, shallow circuits (Qevedo's sweep:
+1,000 exact shots of the 127-qubit kicked Ising circuit at 3 steps in
+0.49 s), expectation values of observables that stay
 sparse in the Pauli basis
 (Qevedo's Pauli propagation: 127 qubits and up to 1024), or a few amplitudes
 rather than the whole state.
@@ -1114,6 +1161,9 @@ memory, and on a matrix product state if not, except circuits that keep
 the number of 1s, which run on the number sector (`Backend::NumberSector`,
 `qvd::sector`) when it is at least 4 times smaller than the state vector,
 or in place of the MPS unless every two-qubit gate is on neighbours.
+`Backend::Sweep` (`qvd::sweep`; `sweep::Plan::for_circuit(&circuit, 4)` gives
+the band before running) samples circuits measured at the end on a state
+of only the qubits alive at once; it is never chosen automatically.
 `Backend::Mps` forces the MPS; `Options::max_bond_dimension` (default 256)
 and `Options::truncation_threshold` (default 10⁻¹⁶) set its truncation, and
 `result.stats.fidelity` reports the estimated fidelity. For many shots or

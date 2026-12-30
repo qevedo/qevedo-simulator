@@ -7,6 +7,71 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2026-12-30 — Samples from a sweep over the circuit (0.1.34)
+
+**What.** A new backend, `Backend::Sweep` (`src/sweep.rs`, Python
+`backend="sweep"`). A qubit is measured as soon as its last gate has run
+and gets a slot only at its first gate, so a shot runs the circuit on a
+state of `2^band` amplitudes, the band being the most qubits alive at
+once. `Plan::for_circuit` drops the diagonal tail (diagonal gates followed
+only by diagonal gates), picks the narrowest of breadth-first orders from
+up to 128 starts and four greedy orders, schedules each qubit's remaining
+gates (a depth-first walk back through their dependencies), assigns the
+lowest free slot to each starting qubit, and fuses the slotted gates with
+each measurement as an unfusable marker (`fusion::fuse_indexed`, new: it
+returns each fused op with the index of its group's first op). A pass
+applies kernels built once per run; a measurement is `probability_one`
+then one 2×2 pass that keeps the half read and moves it to `|0>`. One
+random stream per shot (results do not depend on threads); shots in
+parallel while a state is at most 8 MB, otherwise one at a time on
+threaded kernels. `Plan::probability` forces every bit and returns the
+product of the conditionals (tests). Not chosen by `auto`.
+
+**Why.** Next item 3, from the owner's prototype
+(`benchmarks/ideas/sweep_sampling.py`): the 127-qubit kicked Ising
+circuit at 2-3 steps had no exact sampler here (the MPS took 33 s with
+fidelity 0.9996 at 2 steps in the prototype's run and passed 120 s at 3).
+This is qubit-reuse compilation (DeCross et al., arXiv:2210.08039, PRX 13,
+041057 (2023)) used for simulation. Other candidates: cheaper sector ranks
+(Next 2a, about a third of a kernel that already wins), light cones on one
+state vector for overlapping terms (Next 1a, a benchmark of our own); the
+sweep turns circuits that did not finish into ones that take milliseconds.
+0.1.33 never reached PyPI (macOS runners lost), so this release also
+ships its sector expectation values.
+
+**Measured.** `benchmarks/bench_sweep.py` (`results/sweep.csv`, 5
+interleaved rounds after a warm-up, median wall time of `run`, 4 threads
+(1)): bands 1, 7, 12, 17, 24 at 1-5 steps, as the prototype found; 1,000
+shots in 0.031, 0.042, 0.49, 16.7 s at 1-4 steps (0.030, 0.071, 1.52,
+61.9 s); 10 shots at 5 steps 36.2 s; planning 0.005-0.051 s. `auto` (MPS),
+100 shots: 0.072 s at 1 step, stopped after 120 s at 2 and 3. Checked on
+the whole output: each qubit's sampled mean Z against the light cone's
+exact value, worst of 127 qubits 2.35-3.06 standard errors at 1-4 steps
+(1,000 shots), magnetisation 0.6370 against 0.6372 at 4 steps. Rust
+examples, 0.1.33 against this build (`.text` changed in bench, shots, mps,
+nearclifford, sector through the dispatch and fusion;
+`examples_before_after_sweep.csv`, 9 rounds): median paired ratios
+0.957-1.036, the sector's ms-scale cases rechecked over 30 rounds
+0.983-1.008 (`_recheck`). Tests: `tests/sweep.rs` (every outcome of 60
+random circuits at fusion 1/2/4 to 1e-12, f32 to 1e-5, 5σ distributions
+of measured subsets in both precisions, thread independence, a 100-qubit
+grid's band, refusals) and two unit tests; one Python test. Three
+mutations (slot not reset after a 1; every diagonal gate dropped; markers
+fusable) fail 3-4 tests each.
+
+**Learned.** Parallel shots win while states fit in cache (band 17: 16 ms
+against 78 ms a shot) and lose at band 24 (3.5-5.6 s against 3.3-3.5 s).
+At band 24 more than half the passes are measurements (254 of 475). The
+prototype's 33 s MPS time at 2 steps did not reproduce (stopped at 120 s).
+
+**Next.** Fewer measurement passes (fold the probability and collapse
+into neighbouring kernels); cache blocking between measurements; shots
+sharing passes while their bits agree; the dual (reversed) circuit as a
+second order; `auto` after a benchmark against the MPS.
+
+**Release.** 0.1.34 (see the release commit and the next entry or the
+experiments row for whether it reached PyPI).
+
 ## 2026-12-28 — Expectation values on the number sector (0.1.33)
 
 **What.** `SectorState::expectation` (`src/sector.rs`): `<ψ|O|ψ>` for a

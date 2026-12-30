@@ -34,6 +34,12 @@ pub enum Backend {
     /// for circuits whose gates, after those preparing a basis state, never
     /// change the number of 1s, on `C(n, k)` amplitudes instead of `2^n`.
     NumberSector,
+    /// Shots drawn by sweeping over the circuit (`crate::sweep`): each qubit
+    /// is measured once its last gate has run and its slot reused, so a
+    /// shot needs a state of only the "band" of qubits alive at once:
+    /// exact, for circuits measured at the end, one pass per shot. Never
+    /// chosen by `Auto`.
+    Sweep,
 }
 
 /// Simulator settings.
@@ -90,7 +96,8 @@ pub struct Stats {
     /// MPS: the largest bond dimension reached.
     pub max_bond_dimension: Option<usize>,
     /// Near-Clifford: the largest number of active qubits (the dense part's
-    /// size is two to that power).
+    /// size is two to that power). Sweep: the band, the most qubits alive
+    /// at once.
     pub peak_active_qubits: Option<usize>,
     /// The simulation method that ran (what [`Backend::Auto`] chose).
     pub backend: Option<Backend>,
@@ -454,6 +461,12 @@ fn run_on<T: Real>(
         Backend::Mps => return Ok(crate::mps::run(circuit, shots, options)),
         Backend::NumberSector => {
             return crate::sector::run(circuit, shots, options).map_err(std::io::Error::other);
+        }
+        Backend::Sweep if circuit.has_feedback() => {
+            return Err(std::io::Error::other(FEEDBACK_BACKENDS));
+        }
+        Backend::Sweep => {
+            return crate::sweep::run::<T>(circuit, shots, options).map_err(std::io::Error::other);
         }
         _ => {}
     }

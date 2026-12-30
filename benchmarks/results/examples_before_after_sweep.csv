@@ -1,0 +1,17 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+statevector random 26 f32,9,2.126,2.104,0.990,0.993
+statevector qft 26 f32,9,0.817,0.773,0.946,0.985
+statevector random 25 f64,9,1.893,1.988,1.050,0.992
+shots 24 qubits 1M shots,9,0.71,0.716,1.008,0.997
+mps random 100 depth 16 chi 128,9,3.892,3.864,0.993,0.976
+mps qft 100,9,0.065,0.066,1.015,1.000
+nearclifford 100 qubits 24 T,9,0.174,0.179,1.029,1.000
+nearclifford 100 qubits 24 T 10k shots,9,0.23,0.237,1.030,0.981
+nearclifford 100 qubits 24 T 100k shots,9,0.556,0.554,0.996,1.023
+sector hopping 20 10,9,0.0233,0.0232,0.996,0.986
+sector hopping 24 12,9,0.2647,0.2724,1.029,0.978
+sector hopping 32 4,9,0.0085,0.009,1.059,0.960
+sector hopping 40 4,9,0.0221,0.0242,1.095,0.957
+sector hopping 48 3,9,0.0037,0.0043,1.162,1.000
+sector chain 24 12,9,0.3863,0.4196,1.086,1.007
+sector chain 48 3,9,0.0054,0.0055,1.019,1.036

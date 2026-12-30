@@ -67,7 +67,29 @@ pub fn fuse(ops: &[Op], max_qubits: usize) -> Vec<Op> {
 /// Like [`fuse`], but ops for which `fusable` is false are never merged
 /// (they stay alone and act as barriers on their qubits).
 pub fn fuse_where(ops: &[Op], max_qubits: usize, fusable: impl Fn(&Op) -> bool) -> Vec<Op> {
-    let width = |op: &Op| if fusable(op) { op.width() } else { usize::MAX };
+    fuse_indexed(ops, max_qubits, |i| fusable(&ops[i]))
+        .into_iter()
+        .map(|(_, op)| op)
+        .collect()
+}
+
+/// Like [`fuse_where`], with `fusable` given the op's index, and each fused
+/// op returned with the index of the op its group started from. An op that
+/// is not fusable comes out alone and unchanged, so its index says which
+/// one it is: the sweep sampler (`crate::sweep`) marks its measurements this
+/// way.
+pub fn fuse_indexed(
+    ops: &[Op],
+    max_qubits: usize,
+    fusable: impl Fn(usize) -> bool,
+) -> Vec<(usize, Op)> {
+    let width = |i: usize| {
+        if fusable(i) {
+            ops[i].width()
+        } else {
+            usize::MAX
+        }
+    };
     let mut done = vec![false; ops.len()];
     let mut fused = Vec::new();
     let mut seed = 0;
@@ -82,7 +104,7 @@ pub fn fuse_where(ops: &[Op], max_qubits: usize, fusable: impl Fn(&Op) -> bool) 
             members: vec![seed],
             qubits: ops[seed].qubits().collect(),
         };
-        if width(&ops[seed]) <= max_qubits {
+        if width(seed) <= max_qubits {
             // First grow along gates that share a qubit with the group, then
             // fill the remaining room with unrelated gates. Filling first
             // would spend the room on qubits the chain never needed.
@@ -96,7 +118,7 @@ pub fn fuse_where(ops: &[Op], max_qubits: usize, fusable: impl Fn(&Op) -> bool) 
             ..
         } = group;
         if members.len() == 1 {
-            fused.push(ops[seed].clone());
+            fused.push((seed, ops[seed].clone()));
             continue;
         }
         qubits.sort_unstable();
@@ -105,11 +127,14 @@ pub fn fuse_where(ops: &[Op], max_qubits: usize, fusable: impl Fn(&Op) -> bool) 
             let (op_qubits, op_matrix) = ops[i].full();
             matrix = op_matrix.embed(&op_qubits, &qubits).mul(&matrix);
         }
-        fused.push(Op {
-            targets: qubits,
-            controls: Vec::new(),
-            matrix,
-        });
+        fused.push((
+            seed,
+            Op {
+                targets: qubits,
+                controls: Vec::new(),
+                matrix,
+            },
+        ));
     }
     fused
 }
@@ -135,7 +160,7 @@ impl Group {
         done: &mut [bool],
         max_qubits: usize,
         connected_only: bool,
-        width: &impl Fn(&Op) -> usize,
+        width: &impl Fn(usize) -> usize,
     ) {
         let mut blocked: Vec<usize> = Vec::new();
         for (i, op) in ops.iter().enumerate().skip(self.seed + 1) {
@@ -153,7 +178,7 @@ impl Group {
                 .filter(|q| !self.qubits.contains(q))
                 .collect();
             let connected = new.len() < op_qubits.len();
-            let fits = width(op) <= max_qubits && self.qubits.len() + new.len() <= max_qubits;
+            let fits = width(i) <= max_qubits && self.qubits.len() + new.len() <= max_qubits;
             if !touches_blocked && fits && (connected || !connected_only) {
                 done[i] = true;
                 self.members.push(i);

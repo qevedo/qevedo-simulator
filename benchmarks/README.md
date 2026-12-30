@@ -17,7 +17,7 @@ benchmarks/
 │   ├── output_before_after.csv the same, two Qevedo builds interleaved (0.1.3 vs 0.1.4)
 │   ├── mpp*.csv                MPP toric-code memory with correlated errors: Qevedo vs Stim
 │   ├── dynamic.csv             Qiskit dynamic circuits (`if_test` feed-forward): Qevedo vs Qiskit Aer
-│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.31 vs 0.1.32: `_sector_kernel`, the sector's passes; 0.1.30 vs 0.1.31: `_sector`, `_sector_recheck`, `_sector_swapped`, `_sector_aa`; 0.1.28 vs 0.1.29: the file itself, `_recheck`, `_pauliprop` and `_pauliprop_swapped`, with `examples_mps_aa`, `examples_mps_swapped` and `examples_pauliprop_aa`; earlier 0.1.26 vs 0.1.27; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
+│   ├── examples_before_after*.csv the Rust examples, two builds interleaved (0.1.33 vs 0.1.34: `_sweep` and its 30-round `_sweep_recheck` of the sector cases; 0.1.31 vs 0.1.32: `_sector_kernel`, the sector's passes; 0.1.30 vs 0.1.31: `_sector`, `_sector_recheck`, `_sector_swapped`, `_sector_aa`; 0.1.28 vs 0.1.29: the file itself, `_recheck`, `_pauliprop` and `_pauliprop_swapped`, with `examples_mps_aa`, `examples_mps_swapped` and `examples_pauliprop_aa`; earlier 0.1.26 vs 0.1.27; earlier 0.1.25 vs 0.1.26, 0.1.24 vs 0.1.25, 0.1.23 vs 0.1.24, 0.1.10 vs 0.1.11, 0.1.13 vs 0.1.14, `_shots_recheck` its 40-round rerun; `_feedback` 0.1.16 vs 0.1.17 and its recheck)
 │   ├── aer_noise.csv           Aer noise models through Qiskit: Qevedo vs Qiskit Aer
 │   ├── cirq.csv                Cirq circuits through cirq.Sampler: Qevedo vs Cirq, qsim, Stim
 │   ├── pennylane.csv           PennyLane QNodes: Qevedo vs default.qubit, Lightning, default.clifford, default.mixed
@@ -30,6 +30,7 @@ benchmarks/
 │   ├── lightcone_expectation.csv expectation values on light cones against Pauli propagation alone: Qevedo only
 │   ├── sector_expectation.csv  expectation values on the number sector: 0.1.32 against 0.1.33, conserving and other circuits (`_recheck`: 15 rounds of the others)
 │   ├── sector.csv              circuits that keep the number of 1s: the number sector against the state vector and the MPS, Qevedo only
+│   ├── sweep.csv               sweep sampling of the 127-qubit kicked Ising circuit (bands, shot sweep, 4 and 1 threads, a check of every qubit's mean Z), against `auto` (MPS), Qevedo only
 │   ├── auto_before_after.csv   `backend="auto"` on circuits the sector does not take, two builds interleaved (0.1.30 vs 0.1.31; `_sector_kernel` and its 21-round `_recheck`: 0.1.31 vs 0.1.32)
 │   └── stabilizer_steps.csv    how each optimisation changed the d=101 time
 ├── charts/                     SVGs drawn from results/ by plot.py
@@ -57,6 +58,7 @@ benchmarks/
 ├── bench_lightcone.py          the kicked Ising circuit on light cones and by Pauli propagation alone -> lightcone_expectation.csv
 ├── bench_sector_expectation.py two builds' `expectation` on circuits that keep the number of 1s and on others -> sector_expectation.csv
 ├── bench_sector.py             hopping and Heisenberg circuits on the number sector, the state vector and the MPS -> sector.csv
+├── bench_sweep.py              the 127-qubit kicked Ising circuit sampled by the sweep, checked against the light cone's exact <Z_q> -> sweep.csv
 ├── compare_auto_builds.py      `auto` on other circuits, two builds interleaved -> auto_before_after.csv
 └── plot.py                     results/*.csv -> charts/*.svg
 ```
@@ -586,6 +588,21 @@ above what each case needs so that only the threshold truncates. Its
 its total adds moving the Cliffords out in Python and evolving the final
 strings through them in Qiskit. Both return the same value, the same
 number of strings and the same dropped one-norm in every case.
+
+## Sweep sampling
+
+`bench_sweep.py` (0.1.34, `results/sweep.csv`; the `version` column reads
+0.1.33, the source tree before the release bump) samples the 127-qubit
+kicked Ising circuit (θ_h = 0.7, 1-5 steps, all qubits measured) with
+`backend="sweep"`: bands 1, 7, 12, 17, 24; planning (a 0-shot run)
+0.005-0.051 s; 1,000 shots in 0.031, 0.042, 0.49 and 16.7 s at 1-4 steps on
+4 threads (0.030, 0.071, 1.52, 61.9 s on one); 10 shots at 5 steps 36.2 s.
+`auto` (the MPS) took 0.072 s for 100 shots at 1 step and was stopped after
+120 s at 2 and 3. One warm-up, 5 interleaved rounds, median wall time of
+`run`; the MPS one round in a separate process. Every qubit's sampled mean
+Z is checked against the exact light-cone value (worst 2.4-3.1 standard
+errors of 127 at 1-4 steps). Qevedo against itself; no other simulator
+timed. The full table is in the main README.
 
 ## Expectation values on the number sector
 

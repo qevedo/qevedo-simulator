@@ -167,6 +167,29 @@ def test_number_sector_is_chosen_where_it_is_small():
         run(broken, shots=10, backend="number_sector")
 
 
+def test_sweep_samples_the_exact_distribution():
+    # A brick of random two-qubit rotations on a line of 9 qubits: the
+    # sweep holds a few qubits at a time.
+    rng = random.Random(5)
+    circuit = Circuit(9)
+    for layer in range(4):
+        for q in range(layer % 2, 8, 2):
+            circuit.ry(rng.uniform(0, 3), q).rx(rng.uniform(0, 3), q + 1)
+            circuit.cx(q, q + 1).rz(rng.uniform(0, 3), q + 1)
+    state = statevector(circuit)
+    exact = {f"{i:09b}": abs(a) ** 2 for i, a in enumerate(state) if abs(a) ** 2 > 1e-15}
+    circuit.measure_all()
+    shots = 20000
+    result = run(circuit, shots=shots, backend="sweep", seed=2)
+    assert result.backend == "sweep"
+    assert result.peak_active_qubits < 9
+    assert_matches(result.counts, exact, shots)
+    assert run(circuit, shots=shots, backend="sweep", seed=2).counts == result.counts
+    assert choose_backend(circuit) != "sweep"
+    with pytest.raises(RuntimeError, match="sweep"):
+        run(Circuit(2, 1).h(0).measure(0, 0).cx(0, 1), shots=10, backend="sweep")
+
+
 def test_stabilizer_backend_rejects_non_clifford_gates():
     with pytest.raises(RuntimeError, match="not a Clifford"):
         run(Circuit(1).t(0).measure_all(), shots=10, backend="stabilizer")
