@@ -69,8 +69,13 @@ into neighbouring kernels); cache blocking between measurements; shots
 sharing passes while their bits agree; the dual (reversed) circuit as a
 second order; `auto` after a benchmark against the MPS.
 
-**Release.** 0.1.34 (see the release commit and the next entry or the
-experiments row for whether it reached PyPI).
+**Release.** `Release 0.1.34` (0fe7012): Release run 52722044870
+passed on its first attempt; 0.1.34 is on PyPI (6 files) with tag v0.1.34
+and its GitHub release. 0.1.33 stays without a PyPI release or tag; its
+changes ship in 0.1.34. qevedo.com (c9f6293): seven backends on the home
+page, benchmarks entries for sweep sampling and sector expectation
+values, two methods entries (tagged extended); live within 2 minutes
+(last-modified 09:55:25 UTC).
 
 ## 2026-12-28 — Expectation values on the number sector (0.1.33)
 
