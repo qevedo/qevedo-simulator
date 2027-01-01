@@ -1386,9 +1386,21 @@ previous one.
 
 **Pass** (`Plan::pass`). A state vector of `2^band` amplitudes in the usual
 blocked layout, with the plan's kernels built once per run for its size;
-a measurement is `probability_one` (one pass) and one 2×2 pass that keeps
-the half read, renormalised, and moves it to `|0>` (collapse and reset
-together). An unmeasured qubit is swept too, its bit drawn and discarded,
+a measurement is one read of part of the state (`weight_where`) and no
+write (0.1.35). Its collapse stays pending: the slot's outcome is kept in
+a mask, later probabilities are read only on the subspace where every
+pending slot holds its outcome (each pending slot above the lanes halves
+the blocks read), and the next gate on the slot runs as a variant that
+maps the outcome read to `|0>` and drops the other half
+(`with_folded_collapses`: the gate's columns for the outcome, zero for
+the rest), which is the reset the slot's next qubit needs. One variant
+per combination of the outcomes a gate takes in, built on first use.
+Nothing is renormalised: the subspace's squared norm is the product of
+the probabilities drawn, and each probability is read relative to it;
+below 2^-40 one diagonal pass zeroes everything outside the subspace and
+rescales the rest (at a probability near 2^-300 single-precision
+amplitudes would otherwise underflow; `long_runs_of_outcomes_are_renormalised`).
+An unmeasured qubit is swept too, its bit drawn and discarded,
 which traces it out. Each shot has its own random stream, so samples do
 not depend on the thread count. While a state is at most 8 MB (band 20 in
 single precision) shots run in parallel, one state per thread, on serial
@@ -1397,9 +1409,14 @@ kicked Ising circuit (4 threads) parallel shots took 16 ms a shot at band
 17 against 78 ms, and 3.5-5.6 s against 3.3-3.5 s at band 24.
 
 **Cost and limits.** One pass over `2^band` amplitudes per fused gate and
-two per measurement, per shot; nothing is shared between shots. At band 24
-(5 steps) a shot is 221 fused gates and 127 measurements, 475 passes over
-128 MB: the measurements are more than half of the passes. Not chosen by
+a read of at most half of them per measurement, per shot; nothing is
+shared between shots. At band 24 (5 steps) a shot is 221 fused gates and
+127 measurements over 128 MB; before 0.1.35 it was 475 passes, the
+measurements more than half of them. Parallel shots go to rayon in jobs
+that cover at least `2^16` amplitudes of states (at most a thread's share
+of the shots; one shot a job from band 16 up): each job makes its own
+state, which at small bands cost more than the shots (band 1, 1,000
+shots, 4 threads: 0.026 s in jobs of one shot, 0.0027 s in jobs of 250). Not chosen by
 `auto`: a circuit whose band is close to its width is cheaper on the state
 vector, which samples every shot from one state, and a low-entanglement
 circuit with a wide band can be cheaper on the MPS.

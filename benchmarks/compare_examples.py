@@ -13,7 +13,9 @@ the median of the per-round ratios (new / old).
 `--stim-dir` holds `d21.stim` and `d51.stim`: Stim's
 `surface_code:rotated_memory_z` at that distance and as many rounds, all
 four noise parameters at 0.001 (written by this script if missing and
-Stim is installed).
+Stim is installed), and `kicked_ising_<steps>.qasm` for the sweep cases:
+`bench_sweep.py`'s 127-qubit kicked Ising circuit (θ_h = 0.7, every qubit
+measured; written if missing, which needs `qevedo.simulator` installed).
 """
 
 import argparse
@@ -44,12 +46,43 @@ def cases(stim_dir):
         ("stim detectors d21 (sample)", ["stabilizer", "detectors", os.path.join(stim_dir, "d21.stim"), "10000"], r"sample (\S+) s"),
         ("stim detectors d51 (sample)", ["stabilizer", "detectors", os.path.join(stim_dir, "d51.stim"), "10000"], r"sample (\S+) s"),
     ] + [
+        # The sweep sampler (`examples/sweep.rs`, median over its rounds):
+        # bands 12, 17 and 24.
+        ("sweep kicked Ising 3 steps f32", ["sweep", sweep_file(stim_dir, 3), "100", "3"], r"median=(\S+)s"),
+        ("sweep kicked Ising 3 steps f64", ["sweep", sweep_file(stim_dir, 3), "100", "3", "f64"], r"median=(\S+)s"),
+        ("sweep kicked Ising 4 steps f32", ["sweep", sweep_file(stim_dir, 4), "30", "1"], r"median=(\S+)s"),
+        ("sweep kicked Ising 5 steps f32", ["sweep", sweep_file(stim_dir, 5), "1", "1"], r"median=(\S+)s"),
+    ] + [
         # The number sector's passes (`examples/sector.rs`, median of 3).
         (f"sector {name}", ["sector", "3", str(case)], r"median=(\S+)s")
         for case, name in enumerate(
             ["hopping 20 10", "hopping 24 12", "hopping 32 4", "hopping 40 4", "hopping 48 3", "chain 24 12", "chain 48 3"]
         )
     ]
+
+
+def sweep_file(stim_dir, steps):
+    return os.path.join(stim_dir, f"kicked_ising_{steps}.qasm")
+
+
+def write_sweep_files(stim_dir):
+    import math
+    import sys
+
+    for steps in (3, 4, 5):
+        path = sweep_file(stim_dir, steps)
+        if os.path.exists(path):
+            continue
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from bench_lightcone import eagle_heavy_hex
+
+        lines = ["OPENQASM 2.0;", 'include "qelib1.inc";', "qreg q[127];", "creg c[127];"]
+        for _ in range(steps):
+            lines += [f"rx(0.7) q[{q}];" for q in range(127)]
+            lines += [f"rzz({-math.pi / 2}) q[{a}],q[{b}];" for a, b in eagle_heavy_hex()]
+        lines += [f"measure q[{q}] -> c[{q}];" for q in range(127)]
+        with open(path, "w") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 def write_stim_files(stim_dir):
@@ -77,6 +110,7 @@ def main():
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     write_stim_files(args.stim_dir)
+    write_sweep_files(args.stim_dir)
     rows = []
     for name, cmd, pattern in cases(args.stim_dir):
         if args.only and not any(o in name for o in args.only.split(",")):

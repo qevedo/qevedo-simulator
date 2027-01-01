@@ -4,13 +4,16 @@
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
 
-use crate::kernels::DiagonalPlan;
+use crate::kernels::{DiagonalPlan, deposit};
 use crate::matrix::C64;
 use crate::simd::Real;
 use crate::state::StateVector;
 
 /// Blocks per parallel chunk when summing probabilities.
 const CHUNK_BLOCKS: usize = 1 << 12;
+
+/// The most values a block holds (`2 * LANES` over every instruction set).
+const MAX_BLOCK_WIDTH: usize = 32;
 
 impl<T: Real> StateVector<T> {
     fn block_probabilities(block: &[T]) -> impl Iterator<Item = f64> + '_ {
@@ -39,29 +42,68 @@ impl<T: Real> StateVector<T> {
             .collect()
     }
 
-    /// Probability that `qubit` measures 1.
+    /// Probability that `qubit` measures 1 (the state's norm taken as 1).
     pub fn probability_one(&self, qubit: usize) -> f64 {
         assert!(qubit < self.num_qubits());
-        let qubit = self.layout()[qubit];
+        let bit = 1 << self.layout()[qubit];
+        self.weight_where(bit, bit, true)
+    }
+
+    /// The squared norm of the amplitudes whose physical index `i` has
+    /// `i & mask == value`: the weight of the subspace in which the bits of
+    /// `mask` read `value`.
+    ///
+    /// Only the blocks in that subspace are read. A bit above the lanes
+    /// halves the blocks, and they come in runs of `2^k` consecutive
+    /// blocks (`k` the lowest such bit above the lanes), so the read is a
+    /// few long streams rather than a walk with a test per amplitude; bits
+    /// inside the lanes select lanes once, at the end. The sum is the same
+    /// whether `parallel` or not: it is always taken chunk by chunk, in
+    /// order.
+    pub fn weight_where(&self, mask: usize, value: usize, parallel: bool) -> f64 {
         let lanes = T::LANES;
         let lane_bits = T::LANE_BITS as usize;
-        self.raw()
-            .par_chunks(2 * lanes * CHUNK_BLOCKS)
-            .enumerate()
-            .map(|(chunk, data)| {
-                data.chunks_exact(2 * lanes)
-                    .enumerate()
-                    .map(|(b, block)| {
-                        let index = (chunk * CHUNK_BLOCKS + b) << lane_bits;
-                        Self::block_probabilities(block)
-                            .enumerate()
-                            .filter(|&(lane, _)| ((index | lane) >> qubit) & 1 == 1)
-                            .map(|(_, p)| p)
-                            .sum::<f64>()
-                    })
-                    .sum::<f64>()
-            })
-            .sum()
+        let width = 2 * lanes;
+        assert!(width <= MAX_BLOCK_WIDTH);
+        let blocks = self.blocks();
+        let (high_mask, high_value) = (mask >> lane_bits, (value & mask) >> lane_bits);
+        assert!(high_mask < blocks, "a bit of the mask is outside the state");
+        // Which of a block's `2 * lanes` values (real parts, then imaginary
+        // parts) belong to the subspace.
+        let (lane_mask, lane_value) = (mask & (lanes - 1), value & mask & (lanes - 1));
+        let keep: [bool; MAX_BLOCK_WIDTH] =
+            std::array::from_fn(|j| j < width && (j % lanes) & lane_mask == lane_value);
+        // Blocks in the subspace, numbered 0..count: block `k` is
+        // `deposit(k, free) | high_value`, and runs of `run` consecutive
+        // numbers are consecutive blocks.
+        let free = (blocks - 1) & !high_mask;
+        let count = blocks >> high_mask.count_ones();
+        let run = 1usize << (high_mask.trailing_zeros() as usize).min(self.block_bits() as usize);
+        let raw = self.raw();
+        let sum = |first: usize, end: usize| {
+            let mut acc = [0.0f64; MAX_BLOCK_WIDTH];
+            let mut k = first;
+            while k < end {
+                let start = deposit(k, free) | high_value;
+                let len = (run - (k & (run - 1))).min(end - k);
+                for block in raw[start * width..(start + len) * width].chunks_exact(width) {
+                    for j in 0..width {
+                        let x = block[j].to_f64();
+                        acc[j] += x * x;
+                    }
+                }
+                k += len;
+            }
+            (0..width).filter(|&j| keep[j]).map(|j| acc[j]).sum::<f64>()
+        };
+        let chunks = count.div_ceil(CHUNK_BLOCKS);
+        let part = |c: usize| sum(c * CHUNK_BLOCKS, ((c + 1) * CHUNK_BLOCKS).min(count));
+        if parallel && chunks > 1 {
+            let parts: Vec<f64> = (0..chunks).into_par_iter().map(part).collect();
+            parts.iter().sum()
+        } else {
+            (0..chunks).map(part).sum()
+        }
     }
 
     /// Measure `qubit`, collapse the state and return the outcome.

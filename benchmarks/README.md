@@ -591,18 +591,20 @@ number of strings and the same dropped one-norm in every case.
 
 ## Sweep sampling
 
-`bench_sweep.py` (0.1.34, `results/sweep.csv`; the `version` column reads
-0.1.33, the source tree before the release bump) samples the 127-qubit
+`bench_sweep.py` (0.1.35, `results/sweep.csv`) samples the 127-qubit
 kicked Ising circuit (θ_h = 0.7, 1-5 steps, all qubits measured) with
 `backend="sweep"`: bands 1, 7, 12, 17, 24; planning (a 0-shot run)
-0.005-0.051 s; 1,000 shots in 0.031, 0.042, 0.49 and 16.7 s at 1-4 steps on
-4 threads (0.030, 0.071, 1.52, 61.9 s on one); 10 shots at 5 steps 36.2 s.
-`auto` (the MPS) took 0.072 s for 100 shots at 1 step and was stopped after
+0.006-0.046 s; 1,000 shots in 0.009, 0.019, 0.31 and 11.7 s at 1-4 steps on
+4 threads (0.014, 0.041, 1.16, 45.9 s on one); 10 shots at 5 steps 27.2 s.
+`auto` (the MPS) took 0.066 s for 100 shots at 1 step and was stopped after
 120 s at 2 and 3. One warm-up, 5 interleaved rounds, median wall time of
 `run`; the MPS one round in a separate process. Every qubit's sampled mean
 Z is checked against the exact light-cone value (worst 2.4-3.1 standard
 errors of 127 at 1-4 steps). Qevedo against itself; no other simulator
-timed. The full table is in the main README.
+timed. The full table is in the main README. Against 0.1.34 the sweep is
+compared with the Rust example (`compare_examples.py`, four sweep cases;
+`results/examples_before_after_fold_sweep.csv`: 0.63-0.86 of 0.1.34's
+time at 3-5 steps).
 
 ## Expectation values on the number sector
 

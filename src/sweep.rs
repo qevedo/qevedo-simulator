@@ -36,14 +36,17 @@
 //! touches reads 0 and gets no slot.
 //!
 //! **Cost.** One pass over `2^band` amplitudes per fused gate, per shot,
-//! plus two per measurement (its probability, then the collapse and
-//! reset). Small bands run shots in parallel, one state per thread; larger
+//! plus a read of at most half of them per measurement (its probability).
+//! The collapse and reset take no pass of their own: the next gate on the
+//! slot runs as a variant that takes them in (see [`Plan::pass`]), and a
+//! rare diagonal pass renormalises. Small bands run shots in parallel, one state per thread; larger
 //! ones run one shot at a time on threaded kernels. Shots share nothing:
 //! a circuit whose band is close to its width is cheaper on the state
 //! vector, which samples every shot from one state.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use rand::{RngExt, SeedableRng};
@@ -76,6 +79,18 @@ const GREEDY_WORK: usize = 40_000_000;
 /// against 3.3-3.5 s at a band of 24, where four states no longer fit in
 /// cache.
 const PARALLEL_SHOTS_BYTES: usize = 8 << 20;
+
+/// Parallel shots are handed out in jobs of at least this many shots: each
+/// job makes its own state, which at small bands costs more than the
+/// shots (band 1, 1,000 shots, 4 threads: 0.026 s in jobs of one shot,
+/// 0.0027 s in jobs of a quarter). So a job covers at least `2^16`
+/// amplitudes of states, but no more than its share of the shots, and
+/// from a band of 16 up every shot is its own job, as before (band 17, 100
+/// shots: jobs of 7 read 1.03 against jobs of 1, paired).
+fn min_shots_per_job(band: usize, shots: usize) -> usize {
+    let share = shots.div_ceil(rayon::current_num_threads());
+    ((1usize << 16) >> band.min(16)).clamp(1, share.max(1))
+}
 
 /// The widest band [`run`] accepts: a state of `2^34` amplitudes.
 pub const MAX_BAND: usize = 34;
@@ -342,9 +357,76 @@ fn without_diagonal_tail(gates: Vec<Op>, num_qubits: usize) -> (Vec<Op>, usize) 
 enum Step {
     /// A fused gate, as built for this band's state.
     Gate(usize),
-    /// Measure the qubit in `slot`, record it as `qubit`, and reset the
-    /// slot to |0> for the next qubit.
+    /// Measure the qubit in `slot` and record it as `qubit`. The collapse
+    /// is left pending (see [`Plan::pass`]): the next gate on the slot, if
+    /// any, takes it in.
     Measure { slot: usize, qubit: usize },
+}
+
+/// Renormalise the state once the weight of the outcomes drawn falls
+/// below this (about 40 bits of outcomes at even odds). Until then nothing
+/// is rescaled: amplitudes of `2^-20` of their size are far from any
+/// underflow, in single precision too.
+const RENORMALISE_BELOW: f64 = 1.0 / (1u64 << 40) as f64;
+
+/// The fused gate `op` as the next gate on the slots in `folded`, which
+/// have just been measured with outcomes `outcomes` (bit `j` the outcome
+/// of `folded[j]`): the matrix that first takes each slot from the outcome
+/// read to |0>, dropping the other half, then applies the gate. Returned
+/// with the qubits it acts on (controls become targets).
+fn with_folded_collapses(op: &Op, folded: &[usize], outcomes: usize) -> (Vec<usize>, Matrix) {
+    let (qubits, matrix) = op.full();
+    let dim = matrix.dim();
+    let positions: Vec<usize> = folded
+        .iter()
+        .map(|s| {
+            qubits
+                .iter()
+                .position(|q| q == s)
+                .expect("a folded slot the gate touches")
+        })
+        .collect();
+    let slot_bits: usize = positions.iter().map(|&p| 1 << p).sum();
+    let read: usize = positions
+        .iter()
+        .enumerate()
+        .map(|(j, &p)| ((outcomes >> j) & 1) << p)
+        .sum();
+    let mut entries = vec![C64::new(0.0, 0.0); dim * dim];
+    // Column `c` of the product is the gate's column `c` with the folded
+    // slots at 0, if `c` holds the outcomes read there, and zero otherwise.
+    for c in (0..dim).filter(|&c| c & slot_bits == read) {
+        for r in 0..dim {
+            entries[r * dim + c] = matrix[(r, c & !slot_bits)];
+        }
+    }
+    (qubits, Matrix::new(entries))
+}
+
+/// A plan's kernels for one state size (see [`Plan::kernels_for`]).
+struct Kernels<'p, T: Real> {
+    plan: &'p Plan,
+    bits: u32,
+    /// The kernel of each gate that takes in no collapse.
+    plain: Vec<Option<Kernel<T>>>,
+    /// For each gate that does, one per combination of outcomes, built on
+    /// first use.
+    variants: Vec<Vec<OnceLock<Kernel<T>>>>,
+}
+
+impl<T: Real> Kernels<'_, T> {
+    /// The kernel of fused gate `i` for the outcomes `variant` of the
+    /// slots it takes in.
+    fn get(&self, i: usize, variant: usize) -> &Kernel<T> {
+        if let Some(kernel) = &self.plain[i] {
+            return kernel;
+        }
+        self.variants[i][variant].get_or_init(|| {
+            let (qubits, matrix) =
+                with_folded_collapses(&self.plan.ops[i], &self.plan.folded[i], variant);
+            Kernel::new(&matrix, &qubits, &[], self.bits)
+        })
+    }
 }
 
 /// A circuit compiled for sweep sampling: its gates on the slots of the
@@ -355,6 +437,9 @@ pub struct Plan {
     band: usize,
     order: Vec<usize>,
     ops: Vec<Op>,
+    /// `folded[i]`: the slots whose collapses fused gate `i` takes in, in
+    /// the order of the bits of its variants.
+    folded: Vec<Vec<usize>>,
     steps: Vec<Step>,
     /// Gates in the circuit, and how many of them the diagonal tail took.
     pub gates: usize,
@@ -441,11 +526,29 @@ impl Plan {
                 }
             }
         }
+        // Each measurement's collapse goes into the next gate on its slot
+        // (the first gate of the slot's next qubit). A slot no later gate
+        // touches stays pending to the end of the pass.
+        let mut folded = vec![Vec::new(); fused.len()];
+        let mut waiting: Vec<usize> = Vec::new();
+        for step in &steps {
+            match *step {
+                Step::Measure { slot, .. } => waiting.push(slot),
+                Step::Gate(i) => waiting.retain(|&slot| {
+                    let touches = fused[i].qubits().any(|q| q == slot);
+                    if touches {
+                        folded[i].push(slot);
+                    }
+                    !touches
+                }),
+            }
+        }
         Some(Plan {
             num_qubits: n,
             band,
             order,
             ops: fused,
+            folded,
             steps,
             gates,
             dropped,
@@ -468,40 +571,103 @@ impl Plan {
         self.ops.len()
     }
 
-    /// The fused gates as kernels for a state of the band's size.
-    fn kernels_for<T: Real>(&self, state: &StateVector<T>) -> Vec<Kernel<T>> {
+    /// The fused gates as kernels for a state of the band's size. A gate
+    /// that takes in collapses gets one kernel per combination of their
+    /// outcomes, each built the first time a shot needs it: a run of a few
+    /// shots would otherwise spend more on building kernels than on
+    /// running them (2 steps of the kicked Ising circuit, one shot:
+    /// 1.4 ms against 0.6 ms with every variant built up front).
+    fn kernels_for<T: Real>(&self, state: &StateVector<T>) -> Kernels<'_, T> {
         let bits = state.block_bits();
-        self.ops
+        let plain = self
+            .ops
             .iter()
-            .map(|op| Kernel::new(&op.matrix, &op.targets, &op.controls, bits))
-            .collect()
+            .zip(&self.folded)
+            .map(|(op, folded)| {
+                folded
+                    .is_empty()
+                    .then(|| Kernel::new(&op.matrix, &op.targets, &op.controls, bits))
+            })
+            .collect();
+        let variants = self
+            .folded
+            .iter()
+            .map(|folded| {
+                if folded.is_empty() {
+                    Vec::new()
+                } else {
+                    (0..1usize << folded.len())
+                        .map(|_| OnceLock::new())
+                        .collect()
+                }
+            })
+            .collect();
+        Kernels {
+            plan: self,
+            bits,
+            plain,
+            variants,
+        }
     }
 
-    /// One pass of the sweep on `state` (|0...0> of `band` qubits, left
-    /// there again, up to a phase and rounding), with `decide(qubit, p1)`
-    /// choosing each bit given its probability of reading 1. Writes the
-    /// bits into `bits` and returns the probability of the bits chosen
-    /// (0 as soon as one had probability 0).
+    /// One pass of the sweep on `state` (|0...0> of `band` qubits; left
+    /// in no particular state, for [`Plan::clear`]), with
+    /// `decide(qubit, p1)` choosing each bit given its probability of
+    /// reading 1. Writes the bits into `bits` and returns the probability
+    /// of the bits chosen (0 as soon as one had probability 0).
+    ///
+    /// A measurement costs one read of part of the state and no write.
+    /// Its collapse stays pending: the slot's bit is held in
+    /// `(pending, read)`, the probabilities that follow are read on the
+    /// subspace where every pending slot holds its outcome (so the other
+    /// halves, still in memory, are never seen), and the next gate on the
+    /// slot runs as a variant that maps the outcome read to |0> and drops
+    /// the rest ([`with_folded_collapses`]), which is the reset the next
+    /// qubit needs. Nothing is renormalised: `weight` is the subspace's
+    /// squared norm, the product of the probabilities drawn, and each
+    /// probability is read relative to it. Once it falls below
+    /// [`RENORMALISE_BELOW`], one diagonal pass zeroes everything outside
+    /// the subspace and rescales the rest to norm 1 (the pending slots keep
+    /// their outcomes, which their variants still expect).
     fn pass<T: Real>(
         &self,
         state: &mut StateVector<T>,
-        kernels: &[Kernel<T>],
+        kernels: &Kernels<'_, T>,
         parallel: bool,
         bits: &mut [bool],
         mut decide: impl FnMut(usize, f64) -> bool,
     ) -> f64 {
         let mut probability = 1.0;
+        let mut weight = 1.0;
+        let (mut pending, mut read) = (0usize, 0usize);
         let bits_of_state = state.block_bits();
         for step in &self.steps {
             match *step {
                 Step::Gate(i) => {
+                    let folded = &self.folded[i];
+                    let variant = folded
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &slot)| ((read >> slot) & 1) << j)
+                        .sum::<usize>();
                     // SAFETY: the kernel was built for this state's full
                     // block range, and the state's layout is the identity
                     // (nothing here relabels it).
-                    unsafe { kernels[i].apply(state.raw_mut().as_mut_ptr(), parallel) };
+                    unsafe {
+                        kernels
+                            .get(i, variant)
+                            .apply(state.raw_mut().as_mut_ptr(), parallel)
+                    };
+                    for &slot in folded {
+                        pending &= !(1 << slot);
+                        read &= !(1 << slot);
+                    }
                 }
                 Step::Measure { slot, qubit } => {
-                    let p1 = state.probability_one(slot).clamp(0.0, 1.0);
+                    let bit_of_slot = 1 << slot;
+                    let one =
+                        state.weight_where(pending | bit_of_slot, read | bit_of_slot, parallel);
+                    let p1 = (one / weight).clamp(0.0, 1.0);
                     let bit = decide(qubit, p1);
                     let p = if bit { p1 } else { 1.0 - p1 };
                     probability *= p;
@@ -509,23 +675,52 @@ impl Plan {
                         return 0.0;
                     }
                     bits[qubit] = bit;
-                    // Keep the half that was read, renormalised, and move
-                    // it to |0> on the slot: the collapse and the reset in
-                    // one pass.
-                    let keep = C64::new(1.0 / p.sqrt(), 0.0);
-                    let zero = C64::new(0.0, 0.0);
-                    let matrix = if bit {
-                        Matrix::new(vec![zero, keep, zero, zero])
-                    } else {
-                        Matrix::new(vec![keep, zero, zero, zero])
-                    };
-                    let kernel = Kernel::<T>::new(&matrix, &[slot], &[], bits_of_state);
-                    // SAFETY: as above.
-                    unsafe { kernel.apply(state.raw_mut().as_mut_ptr(), parallel) };
+                    weight *= p;
+                    pending |= bit_of_slot;
+                    if bit {
+                        read |= bit_of_slot;
+                    }
+                    if weight < RENORMALISE_BELOW {
+                        Self::renormalise(state, pending, read, weight, bits_of_state, parallel);
+                        weight = 1.0;
+                    }
                 }
             }
         }
         probability
+    }
+
+    /// Zero the amplitudes outside the subspace where the slots of
+    /// `pending` read `read`, and scale the rest from squared norm `weight`
+    /// to 1: diagonal passes on at most [`crate::kernels::MAX_GATE_QUBITS`]
+    /// slots each, the scale in the first.
+    fn renormalise<T: Real>(
+        state: &mut StateVector<T>,
+        pending: usize,
+        read: usize,
+        weight: f64,
+        bits_of_state: u32,
+        parallel: bool,
+    ) {
+        let slots: Vec<usize> = (0..usize::BITS as usize)
+            .filter(|&s| (pending >> s) & 1 == 1)
+            .collect();
+        let mut scale = 1.0 / weight.sqrt();
+        for group in slots.chunks(crate::kernels::MAX_GATE_QUBITS) {
+            let wanted: usize = group
+                .iter()
+                .enumerate()
+                .map(|(j, &s)| ((read >> s) & 1) << j)
+                .sum();
+            let entries: Vec<C64> = (0..1usize << group.len())
+                .map(|k| C64::new(if k == wanted { scale } else { 0.0 }, 0.0))
+                .collect();
+            let kernel =
+                crate::kernels::DiagonalPlan::<T>::new(&entries, group, &[], bits_of_state);
+            // SAFETY: as in `pass`.
+            unsafe { kernel.apply(state.raw_mut().as_mut_ptr(), parallel) };
+            scale = 1.0;
+        }
     }
 
     /// A fresh state for one pass.
@@ -561,7 +756,7 @@ impl Plan {
         // One stream per shot, so the samples do not depend on threads.
         let seeds: Vec<u64> = (0..shots).map(|_| rng.random()).collect();
         let one = |state: &mut StateVector<T>,
-                   kernels: &[Kernel<T>],
+                   kernels: &Kernels<'_, T>,
                    parallel: bool,
                    bits: &mut Vec<bool>,
                    seed: u64| {
@@ -584,6 +779,7 @@ impl Plan {
             let kernels = &kernels;
             seeds
                 .par_iter()
+                .with_min_len(min_shots_per_job(self.band, shots))
                 .map_init(
                     || (self.state::<T>(), vec![false; self.num_qubits]),
                     |(state, bits), &seed| match state {
@@ -661,7 +857,7 @@ pub fn run<T: Real>(
     let stats = Stats {
         gates: plan.gates,
         kernels: plan.kernels(),
-        passes: shots * (plan.kernels() + 2 * plan.steps.len().saturating_sub(plan.kernels())),
+        passes: shots * plan.steps.len(),
         gate_seconds: plan_seconds + start.elapsed().as_secs_f64(),
         peak_active_qubits: Some(plan.band),
         ..Stats::default()

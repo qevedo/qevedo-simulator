@@ -930,22 +930,29 @@ IBM's 127-qubit kicked Ising circuit (θ_h = 0.7, every qubit measured;
 
 | Steps | Band | Plan | 10 shots | 100 shots | 1,000 shots | `auto` (MPS), 100 shots |
 |---|---|---|---|---|---|---|
-| 1 | 1 | 0.005 s | 0.007 s (0.005) | 0.019 s (0.009) | 0.031 s (0.030) | 0.072 s, fidelity 1.0 |
-| 2 | 7 | 0.007 s | 0.010 s (0.007) | 0.021 s (0.013) | 0.042 s (0.071) | stopped after 120 s |
-| 3 | 12 | 0.011 s | 0.020 s (0.028) | 0.063 s (0.161) | 0.49 s (1.52) | stopped after 120 s |
-| 4 | 17 | 0.027 s | 0.23 s (0.79) | 1.94 s (6.79) | 16.7 s (61.9) | not run |
-| 5 | 24 | 0.051 s | 36.2 s (not run) | not run | not run | not run |
+| 1 | 1 | 0.006 s | 0.006 s (0.006) | 0.007 s (0.007) | 0.009 s (0.014) | 0.066 s, fidelity 1.0 |
+| 2 | 7 | 0.006 s | 0.008 s (0.010) | 0.009 s (0.011) | 0.019 s (0.041) | stopped after 120 s |
+| 3 | 12 | 0.012 s | 0.020 s (0.026) | 0.045 s (0.134) | 0.31 s (1.16) | stopped after 120 s |
+| 4 | 17 | 0.021 s | 0.18 s (0.49) | 1.20 s (4.62) | 11.7 s (45.9) | not run |
+| 5 | 24 | 0.046 s | 27.2 s (not run) | not run | not run | not run |
 
 The samples are checked on the whole output: the mean of Z on each of the
 127 qubits from 1,000 shots (10 at 5 steps) against its exact value from
 the light cone (`expectation`), worst deviation 2.4-3.1 standard errors
 over the 127 qubits at 1-4 steps (3.5 at 5 steps from 10 shots); the
 Rust tests check every outcome's probability against the full state to
-1e-12. The weaknesses: one pass over `2^band` amplitudes per fused gate
-and two per measurement, per shot, with nothing shared between shots, so
-the cost grows as `2^band` times the shots: 3.6 s a shot at a band of 24
-(4 threads), where more than half the passes are measurements, and a band
-of 29 (6 steps) was not run. A circuit whose band is near its width is
+1e-12. Since 0.1.35 a measurement is one read of at most half the state
+and no write: its collapse and reset go into the next gate on its slot,
+and later probabilities are read only where the pending slots hold their
+outcomes. Against 0.1.34 on the same machine (Rust examples, 9 paired
+rounds, `results/examples_before_after_fold_sweep.csv`), 0.63× the time
+at 3 steps (f32; 0.78× in f64), 0.71× at 4 and 0.86× at 5; at bands 1
+and 7, 1,000 shots take 0.11× and 0.28× (parallel shots in larger jobs).
+The samples for a seed are the same. The weaknesses: one pass over
+`2^band` amplitudes per fused gate and one read per measurement, per
+shot, with nothing shared between shots, so the cost grows as `2^band`
+times the shots: 2.7 s a shot at a band of 24 (4 threads), and a band of
+29 (6 steps) was not run. A circuit whose band is near its width is
 cheaper on the state vector, which samples all shots from one state.
 
 ## How many qubits?
@@ -971,7 +978,7 @@ low-entanglement circuits (Qevedo's MPS backend: 100 qubits and more),
 circuits that keep the number of 1s (Qevedo's number sector: 48 qubits
 with 3 ones in 0.016 s), samples of wide, shallow circuits (Qevedo's sweep:
 1,000 exact shots of the 127-qubit kicked Ising circuit at 3 steps in
-0.49 s), expectation values of observables that stay
+0.31 s), expectation values of observables that stay
 sparse in the Pauli basis
 (Qevedo's Pauli propagation: 127 qubits and up to 1024), or a few amplitudes
 rather than the whole state.

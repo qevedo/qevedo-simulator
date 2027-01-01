@@ -136,6 +136,51 @@ fn single_precision_probabilities_are_close() {
     }
 }
 
+#[test]
+fn long_runs_of_outcomes_are_renormalised() {
+    // RY on each of 300 qubits, then a CX ladder: qubit k reads the parity
+    // of the first k + 1 rotated bits, so an outcome y has probability
+    // the product over k of the rotated bit x_k = y_k ^ y_(k-1). At
+    // probabilities near 2^-300 the amplitudes of a state never
+    // renormalised would underflow in single precision.
+    let n = 300;
+    let mut rng = common::rng(13);
+    let angles: Vec<f64> = (0..n).map(|_| 0.4 + 2.0 * rng.random::<f64>()).collect();
+    let mut circuit = Circuit::new(n);
+    for (q, &t) in angles.iter().enumerate() {
+        circuit.gate(Gate::RY(t), &[q]);
+    }
+    for q in 0..n - 1 {
+        circuit.gate(Gate::CX, &[q, q + 1]);
+    }
+    circuit.measure_all();
+    for fused in [1, 4] {
+        let plan = Plan::for_circuit(&circuit, fused).expect("a plan");
+        assert!(plan.band() <= 3, "band {}", plan.band());
+        for case in 0..20 {
+            let bits: Vec<bool> = (0..n).map(|_| rng.random::<bool>()).collect();
+            let want: f64 = (0..n)
+                .map(|k| {
+                    let x = bits[k] ^ (k > 0 && bits[k - 1]);
+                    let (c, s) = ((angles[k] / 2.0).cos(), (angles[k] / 2.0).sin());
+                    if x { s * s } else { c * c }
+                })
+                .product();
+            assert!(want < 1e-60);
+            let got = plan.probability::<f64>(&bits).expect("runs");
+            assert!(
+                (got / want - 1.0).abs() < 1e-10,
+                "fusion {fused} case {case}: {got} vs {want}"
+            );
+            let got = plan.probability::<f32>(&bits).expect("runs");
+            assert!(
+                (got / want - 1.0).abs() < 1e-3,
+                "f32, fusion {fused} case {case}: {got} vs {want}"
+            );
+        }
+    }
+}
+
 /// The exact distribution over classical bitstrings of `circuit` with
 /// `measures` at the end.
 fn exact_counts(

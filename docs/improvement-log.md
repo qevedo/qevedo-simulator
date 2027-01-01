@@ -7,6 +7,77 @@ See [experiments.md](experiments.md) for the short index: what worked, what
 didn't (and why), what was considered, and the current next steps. Read it
 before choosing a change, and update it in the same commit.
 
+## 2027-01-01 — One read per measurement in the sweep (0.1.35)
+
+**What.** In the sweep sampler (`src/sweep.rs`) a measurement no longer
+collapses and resets the state. Its outcome is kept in a pending mask;
+later probabilities are read only on the subspace where every pending
+slot holds its outcome (`StateVector::weight_where`, new in
+`src/measure.rs`: the squared norm of the amplitudes whose index matches
+a mask, reading only the blocks of the subspace, in runs of consecutive
+blocks, with lane bits selected once at the end); and the next gate on
+the slot (the first gate of the slot's next qubit) runs as a variant
+that maps the outcome read to |0> and drops the other half
+(`with_folded_collapses`: the gate's columns for the outcome, zero
+elsewhere), which is the collapse and the reset. A gate gets one variant
+per combination of the outcomes it takes in, built on first use
+(`Kernels`, `OnceLock`). Nothing is renormalised until the product of
+the probabilities drawn falls below 2^-40; then one diagonal pass zeroes
+everything outside the subspace and rescales. Parallel shots are handed
+to rayon in jobs covering at least 2^16 amplitudes of states
+(`min_shots_per_job`), since each job makes a state. `probability_one`
+now uses `weight_where`, so the state vector's measurements read half
+the state instead of all of it.
+
+**Why.** Next item 3(a). Timers in `Plan::pass` (0.1.34, kicked Ising)
+put the measurement passes at 29% of a shot at band 17 (probability 22%,
+collapse 7%) and 35% at band 24 (21%, 14%): the probability pass read
+the whole state with a test per lane, and the collapse was a full 2×2
+pass. Other candidates: cache blocking between measurements (the gates'
+share, a bigger rewrite of the kernel loop), cheaper sector ranks (Next
+2a, a third of a kernel that already wins), light cones for overlapping
+terms (Next 1a, our own benchmark). This one speeds up the backend added
+last run on its own benchmark, verifiable end to end today. Searched:
+Bravyi, Gosset & Liu's gate-by-gate sampling (arXiv:2112.08499) needs
+amplitudes, not marginals, but on a state vector a bit's probability is
+one read either way (Considered).
+
+**Measured.** Rust examples, 0.1.34 against this build, x86-64-v3, 9
+paired interleaved rounds (`benchmarks/compare_examples.py`, which now
+has four sweep cases; `results/examples_before_after_fold_sweep.csv`):
+kicked Ising 3 steps (band 12, 100 shots) 0.633 f32 and 0.784 f64, 4
+steps (band 17, 30 shots) 0.707, 5 steps (band 24, 1 shot) 0.864. A
+paired loop over `examples/sweep` (random order, 20 rounds): bands 1 and
+7 at 1,000 shots 0.105 and 0.276, band 12 at 100 shots 0.853 (job size
+alone); 2 steps at 10 shots 0.565. Every other example (the full list,
+`examples_before_after_fold.csv`): 0.984-1.018, pauliprop 5 steps 1.035
+then 1.007 over 30 rounds (`_recheck`). `bench_sweep.py` in full
+(`results/sweep.csv`, 5 rounds, 4 threads (1)): 1,000 shots 0.009 s
+(0.014), 0.019 s (0.041), 0.31 s (1.16), 11.7 s (45.9) at 1-4 steps; 10
+shots at 5 steps 27.2 s. Same samples as 0.1.34 for the benchmark seeds
+(worst σ 2.69, 2.35, 3.06, 2.42, 3.45 and the magnetisations unchanged).
+Tests: `long_runs_of_outcomes_are_renormalised` (300 qubits, every
+outcome near 2^-300 against a closed form, f64 to 1e-10 and f32 to 1e-3
+relative) and `subspace_weights_double`/`_single` (`tests/kernels.rs`,
+random masks against a brute-force sum, threaded and not bit-identical);
+the existing sweep tests (every outcome to 1e-12 at fusion 1/2/4)
+unchanged. Mutations: reading without the pending mask fails 4 sweep
+tests, a fold that ignores the outcome 4, no renormalisation 1. Full
+`cargo test --release`, the scalar build (`target-cpu=x86-64`) of the
+sweep, kernel and simulator tests, and 336 Python tests pass.
+
+**Learned.** Building every variant up front cost more than it saved at
+small shot counts (2 steps, 1 shot 2.33×). The parallel-shot loop made a
+state per rayon job, so at band 1, 4 threads were 4× slower than one;
+jobs of a fixed fraction of the shots hurt band 17 (1.03) and band 12
+(2.09 with a minimum of 64). Full benchmark runs drift by up to 1.6× on
+single rows within a session; only paired runs decided.
+
+**Next.** The probability read folded into the last kernel on the slot
+(the reads are now the main measurement cost); cache blocking between
+measurements at bands ≥ 20; shots sharing passes; the dual circuit as a
+second order; `auto` after a benchmark against the MPS.
+
 ## 2026-12-30 — Samples from a sweep over the circuit (0.1.34)
 
 **What.** A new backend, `Backend::Sweep` (`src/sweep.rs`, Python

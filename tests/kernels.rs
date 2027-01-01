@@ -90,3 +90,44 @@ fn large_state_uses_parallel_path() {
         );
     }
 }
+
+/// `weight_where` against a sum over every amplitude, for masks over low
+/// and high bits alike, with and without threads (the same sum both ways).
+fn check_weights<T: Real>(seed: u64, tolerance: f64) {
+    let mut rng = rng(seed);
+    for case in 0..300 {
+        // Up to 17 qubits, so some states span several parallel chunks.
+        let n = if case % 10 == 0 {
+            17
+        } else {
+            rng.random_range(1..=10usize)
+        };
+        let amplitudes = random_state(&mut rng, n);
+        let state = StateVector::<T>::from_amplitudes(&amplitudes).unwrap();
+        let mask = rng.random_range(0..1usize << n);
+        let value = rng.random_range(0..1usize << n);
+        let want: f64 = amplitudes
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i & mask == value & mask)
+            .map(|(_, a)| a.norm_sqr())
+            .sum();
+        let threaded = state.weight_where(mask, value, true);
+        let alone = state.weight_where(mask, value, false);
+        assert!(
+            (threaded - want).abs() < tolerance,
+            "case {case}: {threaded} vs {want}"
+        );
+        assert_eq!(threaded.to_bits(), alone.to_bits(), "case {case}");
+    }
+}
+
+#[test]
+fn subspace_weights_double() {
+    check_weights::<f64>(41, 1e-12);
+}
+
+#[test]
+fn subspace_weights_single() {
+    check_weights::<f32>(42, 1e-5);
+}

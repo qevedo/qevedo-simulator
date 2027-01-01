@@ -1,0 +1,29 @@
+case,rounds,before_seconds,after_seconds,best_of_ratio,median_paired_ratio
+statevector random 26 f32,9,2.277,2.282,1.002,0.999
+statevector qft 26 f32,9,0.848,0.838,0.988,1.001
+statevector random 25 f64,9,2.035,2.046,1.005,0.997
+shots 24 qubits 1M shots,9,0.767,0.781,1.018,1.003
+mps random 100 depth 16 chi 128,9,3.761,3.671,0.976,0.994
+mps qft 100,9,0.065,0.064,0.985,1.000
+nearclifford 100 qubits 24 T,9,0.188,0.181,0.963,0.939
+nearclifford 100 qubits 24 T 10k shots,9,0.24,0.247,1.029,1.012
+nearclifford 100 qubits 24 T 100k shots,9,0.573,0.583,1.017,1.018
+pauliprop 20 steps 0.2,9,0.138,0.134,0.971,1.007
+pauliprop 5 steps 1.2,9,0.355,0.358,1.008,1.035
+stabilizer d21,9,0.022,0.023,1.045,1.000
+stabilizer d51,9,0.263,0.263,1.000,1.015
+stabilizer d21 noise 0.001,9,0.027,0.028,1.037,1.000
+stabilizer d51 noise 0.001,9,0.367,0.361,0.984,0.984
+stim detectors d21 (sample),9,0.051,0.05,0.980,0.983
+stim detectors d51 (sample),9,0.687,0.695,1.012,0.992
+sweep kicked Ising 3 steps f32,9,0.0378,0.0246,0.651,0.632
+sweep kicked Ising 3 steps f64,9,0.0577,0.0471,0.816,0.829
+sweep kicked Ising 4 steps f32,9,0.4487,0.3222,0.718,0.723
+sweep kicked Ising 5 steps f32,9,2.7879,2.3498,0.843,0.852
+sector hopping 20 10,9,0.0222,0.0215,0.968,1.018
+sector hopping 24 12,9,0.2467,0.2482,1.006,0.996
+sector hopping 32 4,9,0.0083,0.0084,1.012,1.000
+sector hopping 40 4,9,0.0217,0.0227,1.046,0.991
+sector hopping 48 3,9,0.0041,0.004,0.976,1.000
+sector chain 24 12,9,0.3639,0.363,0.998,0.998
+sector chain 48 3,9,0.005,0.0055,1.100,1.000
