@@ -78,6 +78,14 @@ single rows within a session; only paired runs decided.
 measurements at bands ≥ 20; shots sharing passes; the dual circuit as a
 second order; `auto` after a benchmark against the MPS.
 
+**Release.** `Release 0.1.35` (707c09e): Release run 53127252957 passed
+on its first attempt; 0.1.35 is on PyPI (6 files) with tag v0.1.35 and
+its GitHub release. The feature commit's CI (952744d) was green on all
+four jobs. qevedo.com (4d475e0): the sweep's benchmarks entry and home
+page sentence at 0.1.35's numbers, a methods entry for the folded
+collapses (tagged ours); live within 3 minutes (last-modified 10:59:25
+UTC).
+
 ## 2026-12-30 — Samples from a sweep over the circuit (0.1.34)
 
 **What.** A new backend, `Backend::Sweep` (`src/sweep.rs`, Python
